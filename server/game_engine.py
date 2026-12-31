@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import datetime as dt
 import random
 import time
+import uuid
 from typing import Iterable
 
 from .models import (
@@ -12,6 +14,8 @@ from .models import (
     MAX_CHAT_LENGTH,
     MAX_NICKNAME_LENGTH,
     MAX_NOTE_LENGTH,
+    MAX_ROLE_COUNTS,
+    MUTUAL_VISIBILITY_ROLES,
     PASSIVE_ROLES,
     ROLES,
     ROLE_DESCRIPTIONS,
@@ -59,6 +63,7 @@ def recommend_role_config(player_count: int) -> dict[str, int]:
     remaining -= soldier
     return {
         "mafia": mafia,
+        "thief": 0,
         "doctor": doctor,
         "police": police,
         "detective": detective,
@@ -74,6 +79,9 @@ def validate_role_config(room: Room, config: dict[str, int] | None = None) -> tu
         val = cfg.get(role, 0)
         if not isinstance(val, int) or isinstance(val, bool) or val < 0:
             return False, f"{ROLE_LABELS[role]} 인원은 0 이상의 정수여야 합니다."
+        max_allowed = MAX_ROLE_COUNTS.get(role)
+        if max_allowed is not None and val > max_allowed:
+            return False, f"{ROLE_LABELS[role]} 인원은 최대 {max_allowed}명까지 설정할 수 있습니다."
 
     total = sum(cfg.get(r, 0) for r in ROLES)
     player_count = len(room.players)
@@ -86,7 +94,7 @@ def validate_role_config(room: Room, config: dict[str, int] | None = None) -> tu
 
     citizen_team = sum(cfg.get(r, 0) for r in CITIZEN_TEAM_ROLES)
     if citizen_team <= cfg.get("mafia", 0):
-        return False, "시민 팀 인원이 마피아 팀보다 많아야 합니다."
+        return False, "시민 팀 인원이 마피아 인원보다 많아야 합니다."
 
     return True, None
 
@@ -140,6 +148,9 @@ def update_role_config(room: Room, actor_id: str, new_config: dict[str, int]) ->
         raw_val = new_config.get(role, 0)
         if isinstance(raw_val, bool) or not isinstance(raw_val, int) or raw_val < 0:
             raise GameError(f"{ROLE_LABELS[role]} 인원은 0 이상의 정수여야 합니다.")
+        max_allowed = MAX_ROLE_COUNTS.get(role)
+        if max_allowed is not None and raw_val > max_allowed:
+            raise GameError(f"{ROLE_LABELS[role]} 인원은 최대 {max_allowed}명까지 설정할 수 있습니다.")
         parsed[role] = raw_val
     room.role_config = parsed
 
@@ -172,6 +183,7 @@ def start_game(room: Room, actor_id: str, rng: random.Random | None = None) -> N
         player.alive = True
         player.ready = False
         player.soldier_shield_used = False
+        player.thief_joined_mafia = False
 
     room.day = 1
     room.phase = "ROLE_REVEAL"
@@ -179,6 +191,7 @@ def start_game(room: Room, actor_id: str, rng: random.Random | None = None) -> N
     room.approval_votes = {}
     room.accused_player_id = None
     room.defense_ends_at = None
+    room.role_reveal_ends_at = time.monotonic() + room.role_reveal_duration_seconds
     room.night_actions = NightActions()
     room.ability_logs = {role: [] for role in ABILITY_ROLES}
     room.private_morning_notices = {}
@@ -190,6 +203,18 @@ def start_game(room: Room, actor_id: str, rng: random.Random | None = None) -> N
     room.night_chats = {role: [] for role in SECRET_CHAT_ROLES}
     room.dead_chat = []
     room.night_notice_by_role = {}
+    room.thief_steal_target_id = None
+    room.thief_steal_actor_id = None
+
+
+def advance_role_reveal_to_day(room: Room) -> None:
+    """Transition from ROLE_REVEAL to Day 1 DAY_DISCUSSION once the 5s reveal timer expires."""
+    if room.phase != "ROLE_REVEAL":
+        return
+    room.role_reveal_ends_at = None
+    _reset_ready(room.players)
+    room.phase = "DAY_DISCUSSION"
+    room.day = 1
 
 
 def toggle_role_reveal_ready(room: Room, player_id: str) -> None:
@@ -199,6 +224,7 @@ def toggle_role_reveal_ready(room: Room, player_id: str) -> None:
     player.ready = not player.ready
 
     if all(p.ready for p in room.players):
+        room.role_reveal_ends_at = None
         _reset_ready(room.players)
         room.phase = "DAY_DISCUSSION"
         room.day = 1
@@ -221,6 +247,25 @@ def toggle_day_ready(room: Room, player_id: str) -> None:
         else:
             room.votes = {}
             room.phase = "DAY_VOTE"
+
+
+def select_thief_target(room: Room, player_id: str, target_id: str) -> None:
+    if room.phase != "DAY_DISCUSSION":
+        raise GameError("낮 토론 시간에만 능력을 훔칠 대상을 선택할 수 있습니다.")
+    actor = get_player(room, player_id)
+    if not actor.alive or actor.role != "thief":
+        raise GameError("생존한 도둑만 사용할 수 있습니다.")
+    if actor.thief_joined_mafia:
+        raise GameError("마피아 팀에 합류한 후에는 더 이상 능력을 훔칠 수 없습니다.")
+
+    target = get_player(room, target_id)
+    if not target.alive:
+        raise GameError("생존한 플레이어만 선택할 수 있습니다.")
+    if target.id == actor.id:
+        raise GameError("자기 자신의 능력은 훔칠 수 없습니다.")
+
+    room.thief_steal_actor_id = actor.id
+    room.thief_steal_target_id = target.id
 
 
 def submit_vote(room: Room, player_id: str, target_id: str) -> None:
@@ -431,13 +476,70 @@ def confirm_vote_result(room: Room, player_id: str) -> None:
         _enter_night(room)
 
 
+def _effective_night_role(room: Room, player: Player) -> str | None:
+    if not player.alive or not player.role:
+        return None
+    actions = room.night_actions
+    if player.id == actions.stolen_from_id:
+        return None
+    if player.role == "thief" and player.thief_joined_mafia:
+        return "mafia"
+    if player.id == actions.thief_actor_id and player.role == "thief":
+        return actions.stolen_role
+    if player.role == "thief":
+        return None
+    if player.role in ("mafia", "doctor", "police", "detective"):
+        return player.role
+    return None
+
+
 def _enter_night(room: Room) -> None:
-    room.night_actions = NightActions()
+    steal_actor_id = room.thief_steal_actor_id
+    steal_target_id = room.thief_steal_target_id
+    room.thief_steal_actor_id = None
+    room.thief_steal_target_id = None
+
+    actions = NightActions()
+    if steal_actor_id and steal_target_id:
+        thief = next((p for p in room.players if p.id == steal_actor_id), None)
+        target = next((p for p in room.players if p.id == steal_target_id), None)
+        if (
+            thief
+            and thief.alive
+            and thief.role == "thief"
+            and not thief.thief_joined_mafia
+            and target
+            and target.alive
+            and target.id != thief.id
+        ):
+            actions.thief_actor_id = thief.id
+            if target.role == "mafia":
+                thief.thief_joined_mafia = True
+                actions.thief_became_mafia = True
+            elif target.role in ("doctor", "police", "detective"):
+                actions.stolen_from_id = target.id
+                actions.stolen_role = target.role
+            else:
+                actions.thief_steal_failed = True
+
+    room.night_actions = actions
     room.night_notice_by_role = {}
     room.private_morning_notices = {}
     room.accused_player_id = None
     room.defense_ends_at = None
     room.approval_votes = {}
+    if actions.thief_became_mafia:
+        room.night_chats["mafia"].append(
+            {
+                "id": str(uuid.uuid4()),
+                "channel": "night",
+                "role": "mafia",
+                "senderId": "system",
+                "senderNickname": "알림",
+                "text": "도둑과 마피아가 같은 팀이 되었습니다!",
+                "timestamp": dt.datetime.now().strftime("%H:%M"),
+            }
+        )
     _reset_ready(room.players)
     room.phase = "NIGHT"
     _maybe_finish_night(room)
@@ -454,14 +556,25 @@ def _set_shared_ready_resetting_target(
     """Update a shared team night target and reset ready flags if the target changed."""
     actions = room.night_actions
     if getattr(actions, target_attr) != target.id:
-        had_ready = any(p.alive and p.role == role and p.ready for p in room.players)
+        had_ready = any(
+            p.alive and _effective_night_role(room, p) == role and p.ready
+            for p in room.players
+        )
         setattr(actions, target_attr, target.id)
-        setattr(actions, selector_attr, actor.nickname)
-        _reset_ready(p for p in room.players if p.role == role)
+        if role in MUTUAL_VISIBILITY_ROLES:
+            setattr(actions, selector_attr, actor.nickname)
+        else:
+            setattr(actions, selector_attr, None)
+        _reset_ready(p for p in room.players if _effective_night_role(room, p) == role)
         if had_ready:
-            room.night_notice_by_role[role] = (
-                f"{actor.nickname}님이 대상을 {target.nickname}님으로 변경해 준비 완료가 초기화되었습니다."
-            )
+            if role in MUTUAL_VISIBILITY_ROLES:
+                room.night_notice_by_role[role] = (
+                    f"{actor.nickname}님이 대상을 {target.nickname}님으로 변경해 준비 완료가 초기화되었습니다."
+                )
+            else:
+                room.night_notice_by_role[role] = (
+                    f"대상이 {target.nickname}님으로 변경되어 준비 완료가 초기화되었습니다."
+                )
         else:
             room.night_notice_by_role.pop(role, None)
 
@@ -472,27 +585,39 @@ def select_night_target(room: Room, player_id: str, target_id: str) -> None:
     actor = get_player(room, player_id)
     if not actor.alive:
         raise GameError("탈락한 플레이어는 능력을 사용할 수 없습니다.")
-    if actor.role not in ABILITY_ROLES:
+    actions = room.night_actions
+    if actor.id == actions.stolen_from_id:
+        raise GameError("도둑이 능력을 훔쳐가서 이번 밤에는 능력을 사용할 수 없습니다.")
+    eff_role = _effective_night_role(room, actor)
+    if eff_role is None:
         raise GameError("밤에 대상을 선택할 수 없는 직업입니다.")
 
     target = get_player(room, target_id)
     if not target.alive:
         raise GameError("생존한 플레이어만 선택할 수 있습니다.")
 
-    actions = room.night_actions
-    if actor.role == "mafia":
+    if eff_role == "mafia":
         _set_shared_ready_resetting_target(
             room, "mafia", "mafia_target", "mafia_selector_name", actor, target
         )
-    elif actor.role == "doctor":
+    elif actor.id == actions.thief_actor_id:
+        if eff_role == "police":
+            if actions.thief_police_investigated:
+                raise GameError("이번 밤에는 이미 조사를 완료했습니다.")
+            actions.thief_action_target = target.id
+        else:
+            if actions.thief_action_target != target.id:
+                actor.ready = False
+            actions.thief_action_target = target.id
+    elif eff_role == "doctor":
         _set_shared_ready_resetting_target(
             room, "doctor", "doctor_target", "doctor_selector_name", actor, target
         )
-    elif actor.role == "detective":
+    elif eff_role == "detective":
         _set_shared_ready_resetting_target(
             room, "detective", "detective_target", "detective_selector_name", actor, target
         )
-    elif actor.role == "police":
+    elif eff_role == "police":
         if actions.police_investigated:
             raise GameError("이번 밤에는 이미 조사를 완료했습니다.")
         actions.police_target = target.id
@@ -503,16 +628,29 @@ def investigate_police(room: Room, player_id: str) -> None:
     if room.phase != "NIGHT":
         raise GameError("밤에만 조사할 수 있습니다.")
     actor = get_player(room, player_id)
-    if not actor.alive or actor.role != "police":
+    if not actor.alive:
+        raise GameError("생존한 경찰만 조사할 수 있습니다.")
+    actions = room.night_actions
+    if actor.id == actions.stolen_from_id:
+        raise GameError("도둑이 능력을 훔쳐가서 이번 밤에는 조사할 수 없습니다.")
+    eff_role = _effective_night_role(room, actor)
+    if eff_role != "police":
         raise GameError("생존한 경찰만 조사할 수 있습니다.")
 
-    actions = room.night_actions
-    if actions.police_investigated:
-        raise GameError("이번 밤에는 이미 조사를 완료했습니다.")
-    if not actions.police_target:
-        raise GameError("먼저 조사할 플레이어를 선택해 주세요.")
+    is_thief_acting = actor.id == actions.thief_actor_id
+    if is_thief_acting:
+        if actions.thief_police_investigated:
+            raise GameError("이번 밤에는 이미 조사를 완료했습니다.")
+        if not actions.thief_action_target:
+            raise GameError("먼저 조사할 플레이어를 선택해 주세요.")
+        target = get_player(room, actions.thief_action_target)
+    else:
+        if actions.police_investigated:
+            raise GameError("이번 밤에는 이미 조사를 완료했습니다.")
+        if not actions.police_target:
+            raise GameError("먼저 조사할 플레이어를 선택해 주세요.")
+        target = get_player(room, actions.police_target)
 
-    target = get_player(room, actions.police_target)
     is_mafia = target.role == "mafia"
     result = {
         "targetId": target.id,
@@ -526,19 +664,23 @@ def investigate_police(room: Room, player_id: str) -> None:
             else f"{target.nickname}님은 마피아가 아닙니다."
         ),
     }
-    actions.police_investigated = True
-    actions.police_result = result
-    room.ability_logs["police"].append(
-        {
-            "day": room.day,
-            "targetId": target.id,
-            "targetNickname": target.nickname,
-            "status": result["status"],
-            "headline": result["headline"],
-            "message": result["message"],
-            "summary": f"{target.nickname}님 · {result['headline']} ({'마피아' if is_mafia else '마피아 아님'})",
-        }
-    )
+    log_entry = {
+        "day": room.day,
+        "targetId": target.id,
+        "targetNickname": target.nickname,
+        "status": result["status"],
+        "headline": result["headline"],
+        "message": result["message"],
+        "summary": f"{target.nickname}님 · {result['headline']} ({'마피아' if is_mafia else '마피아 아님'})",
+    }
+    if is_thief_acting:
+        actions.thief_police_investigated = True
+        actions.thief_police_result = result
+        room.ability_logs["thief"].append(log_entry)
+    else:
+        actions.police_investigated = True
+        actions.police_result = result
+        room.ability_logs["police"].append(log_entry)
 
 
 def toggle_night_ready(room: Room, player_id: str) -> None:
@@ -547,46 +689,64 @@ def toggle_night_ready(room: Room, player_id: str) -> None:
     player = get_player(room, player_id)
     if not player.alive:
         raise GameError("탈락한 플레이어는 행동할 수 없습니다.")
-    if player.role in PASSIVE_ROLES:
+    actions = room.night_actions
+    if player.id == actions.stolen_from_id:
+        raise GameError("도둑이 능력을 훔쳐가서 이번 밤에는 준비 완료를 누를 수 없습니다.")
+    eff_role = _effective_night_role(room, player)
+    if eff_role is None:
         raise GameError("밤에 준비 완료를 누르지 않는 직업입니다.")
 
-    actions = room.night_actions
     if not player.ready:
-        if player.role == "mafia" and not actions.mafia_target:
+        is_thief_acting = player.id == actions.thief_actor_id and actions.stolen_role != "mafia"
+        if eff_role == "mafia" and not actions.mafia_target:
             raise GameError("먼저 제거할 플레이어를 선택해 주세요.")
-        if player.role == "doctor" and not actions.doctor_target:
-            raise GameError("먼저 살릴 플레이어를 선택해 주세요.")
-        if player.role == "detective" and not actions.detective_target:
-            raise GameError("먼저 조사할 플레이어를 선택해 주세요.")
-        if player.role == "police" and not actions.police_investigated:
-            raise GameError("먼저 대상 선택 후 '조사' 버튼을 눌러 주세요.")
+        if is_thief_acting:
+            if eff_role in ("doctor", "detective") and not actions.thief_action_target:
+                raise GameError("먼저 대상을 선택해 주세요.")
+            if eff_role == "police" and not actions.thief_police_investigated:
+                raise GameError("먼저 대상 선택 후 '조사' 버튼을 눌러 주세요.")
+        else:
+            if eff_role == "doctor" and not actions.doctor_target:
+                raise GameError("먼저 살릴 플레이어를 선택해 주세요.")
+            if eff_role == "detective" and not actions.detective_target:
+                raise GameError("먼저 조사할 플레이어를 선택해 주세요.")
+            if eff_role == "police" and not actions.police_investigated:
+                raise GameError("먼저 대상 선택 후 '조사' 버튼을 눌러 주세요.")
 
     player.ready = not player.ready
     _maybe_finish_night(room)
 
 
-def _resolve_detective_ability(room: Room) -> None:
-    """Resolve Detective investigation once all required night roles are ready."""
+def _lookup_detective_used_on_id(room: Room, target: Player) -> str | None:
     actions = room.night_actions
-    alive_detectives = [p for p in room.players if p.alive and p.role == "detective"]
-    if not alive_detectives or not actions.detective_target:
+    if target.id == actions.stolen_from_id:
+        return None
+    if target.role == "thief" and target.thief_joined_mafia:
+        return actions.mafia_target
+    if target.id == actions.thief_actor_id:
+        if actions.stolen_role in ("doctor", "police", "detective"):
+            return actions.thief_action_target
+        return None
+    if target.role == "mafia":
+        return actions.mafia_target
+    if target.role == "doctor":
+        return actions.doctor_target
+    if target.role == "police":
+        return actions.police_target
+    if target.role == "detective":
+        return actions.detective_target
+    return None
+
+
+def _resolve_detective_group(room: Room, actors: list[Player], target_id: str | None, log_role: str) -> None:
+    if not actors or not target_id:
         return
-
-    det_target = get_player(room, actions.detective_target)
-    used_on_id: str | None = None
-    if det_target.role == "mafia":
-        used_on_id = actions.mafia_target
-    elif det_target.role == "doctor":
-        used_on_id = actions.doctor_target
-    elif det_target.role == "police":
-        used_on_id = actions.police_target
-    elif det_target.role == "detective":
-        used_on_id = actions.detective_target
-
+    det_target = get_player(room, target_id)
+    used_on_id = _lookup_detective_used_on_id(room, det_target)
     used_on_player = get_player(room, used_on_id) if used_on_id else None
     is_no_ability = used_on_player is None
 
-    room.ability_logs["detective"].append(
+    room.ability_logs[log_role].append(
         {
             "day": room.day,
             "targetId": det_target.id,
@@ -597,7 +757,7 @@ def _resolve_detective_ability(room: Room) -> None:
         }
     )
 
-    for det_p in alive_detectives:
+    for det_p in actors:
         if is_no_ability or (used_on_player and used_on_player.id == det_p.id):
             msg = f"{det_target.nickname}님은 지난 밤 {det_p.nickname}님(나)에게 능력을 사용했습니다."
         else:
@@ -610,30 +770,51 @@ def _resolve_detective_ability(room: Room) -> None:
         }
 
 
+def _resolve_detective_ability(room: Room) -> None:
+    """Resolve Detective investigation once all required night roles are ready."""
+    actions = room.night_actions
+    real_detectives = [
+        p for p in room.players
+        if p.alive and p.role == "detective" and p.id != actions.stolen_from_id
+    ]
+    _resolve_detective_group(room, real_detectives, actions.detective_target, "detective")
+
+    if actions.stolen_role == "detective" and actions.thief_actor_id:
+        thief_actor = next(
+            (p for p in room.players if p.id == actions.thief_actor_id and p.alive),
+            None,
+        )
+        if thief_actor:
+            _resolve_detective_group(room, [thief_actor], actions.thief_action_target, "thief")
+
+
 def _maybe_finish_night(room: Room) -> None:
     if room.phase != "NIGHT":
         return
-    required = [p for p in room.players if p.alive and p.role not in PASSIVE_ROLES]
+    required = [p for p in room.players if p.alive and _effective_night_role(room, p) is not None]
     if required and not all(p.ready for p in required):
         return
 
     actions = room.night_actions
     mafia_target_id = actions.mafia_target
     doctor_target_id = actions.doctor_target
+    thief_doctor_target_id = actions.thief_action_target if actions.stolen_role == "doctor" else None
+    saved_targets = {tid for tid in (doctor_target_id, thief_doctor_target_id) if tid}
 
     room.private_morning_notices = {}
     _resolve_detective_ability(room)
 
     if mafia_target_id:
         m_target = get_player(room, mafia_target_id)
-        room.ability_logs["mafia"].append(
-            {
-                "day": room.day,
-                "targetId": m_target.id,
-                "targetNickname": m_target.nickname,
-                "summary": f"{m_target.nickname}님 선택 (공격)",
-            }
-        )
+        attack_log = {
+            "day": room.day,
+            "targetId": m_target.id,
+            "targetNickname": m_target.nickname,
+            "summary": f"{m_target.nickname}님 선택 (공격)",
+        }
+        room.ability_logs["mafia"].append(dict(attack_log))
+        if any(p.alive and p.role == "thief" and p.thief_joined_mafia for p in room.players):
+            room.ability_logs["thief"].append(dict(attack_log))
     if doctor_target_id:
         d_target = get_player(room, doctor_target_id)
         room.ability_logs["doctor"].append(
@@ -644,8 +825,25 @@ def _maybe_finish_night(room: Room) -> None:
                 "summary": f"{d_target.nickname}님 선택 (치료)",
             }
         )
+    if thief_doctor_target_id:
+        td_target = get_player(room, thief_doctor_target_id)
+        room.ability_logs["thief"].append(
+            {
+                "day": room.day,
+                "targetId": td_target.id,
+                "targetNickname": td_target.nickname,
+                "summary": f"{td_target.nickname}님 선택 (치료)",
+            }
+        )
 
-    if mafia_target_id and mafia_target_id != doctor_target_id:
+    if mafia_target_id and mafia_target_id in saved_targets:
+        room.last_night_summary = {
+            "saved": True,
+            "killedId": None,
+            "killedNickname": None,
+            "message": "마피아의 공격이 있었지만 의사가 살려냈습니다.",
+        }
+    elif mafia_target_id:
         victim = get_player(room, mafia_target_id)
         if victim.role == "soldier" and not victim.soldier_shield_used:
             victim.soldier_shield_used = True
@@ -653,12 +851,7 @@ def _maybe_finish_night(room: Room) -> None:
                 "saved": True,
                 "killedId": None,
                 "killedNickname": None,
-                "message": "이번 밤에는 아무도 죽지 않았습니다.",
-            }
-            room.private_morning_notices[victim.id] = {
-                "type": "soldier_survived",
-                "headline": "공격 방어",
-                "message": "마피아의 공격이 있었지만 살아남았습니다.",
+                "message": "마피아의 공격이 있었지만 군인이 버텨냈습니다.",
             }
         else:
             victim.alive = False
@@ -679,6 +872,8 @@ def _maybe_finish_night(room: Room) -> None:
     room.last_vote_summary = None
     room.night_actions = NightActions()
     room.night_notice_by_role = {}
+    room.thief_steal_actor_id = None
+    room.thief_steal_target_id = None
     _reset_ready(room.players)
     room.day += 1
 
@@ -688,6 +883,7 @@ def _maybe_finish_night(room: Room) -> None:
 
 
 def _apply_win_condition(room: Room) -> bool:
+    # Thief is excluded from Mafia team headcount until transformed into "mafia".
     alive_mafia = sum(1 for p in room.players if p.alive and p.role == "mafia")
     alive_citizen_team = sum(
         1 for p in room.players if p.alive and p.role in CITIZEN_TEAM_ROLES
@@ -722,6 +918,11 @@ def eliminate_disconnected_player(room: Room, actor_id: str, target_id: str) -> 
     target.ready = False
     room.votes.pop(target.id, None)
     room.approval_votes.pop(target.id, None)
+    if target.id == room.thief_steal_actor_id:
+        room.thief_steal_actor_id = None
+        room.thief_steal_target_id = None
+    elif target.id == room.thief_steal_target_id:
+        room.thief_steal_target_id = None
 
     if _apply_win_condition(room):
         return
@@ -784,6 +985,8 @@ def eliminate_disconnected_player(room: Room, actor_id: str, target_id: str) -> 
             _reset_ready(room.players)
             _enter_night(room)
     elif room.phase == "NIGHT":
+        if target.id == room.night_actions.thief_actor_id:
+            room.night_actions.thief_actor_id = None
         _maybe_finish_night(room)
 
 
@@ -797,6 +1000,7 @@ def return_to_lobby(room: Room, actor_id: str) -> None:
         player.alive = True
         player.ready = False
         player.soldier_shield_used = False
+        player.thief_joined_mafia = False
 
     room.phase = "LOBBY"
     room.day = 1
@@ -804,6 +1008,7 @@ def return_to_lobby(room: Room, actor_id: str) -> None:
     room.approval_votes = {}
     room.accused_player_id = None
     room.defense_ends_at = None
+    room.role_reveal_ends_at = None
     room.night_actions = NightActions()
     room.ability_logs = {role: [] for role in ABILITY_ROLES}
     room.private_morning_notices = {}
@@ -815,6 +1020,8 @@ def return_to_lobby(room: Room, actor_id: str) -> None:
     room.night_chats = {role: [] for role in SECRET_CHAT_ROLES}
     room.dead_chat = []
     room.night_notice_by_role = {}
+    room.thief_steal_target_id = None
+    room.thief_steal_actor_id = None
 
 
 def add_chat_message(room: Room, player_id: str, raw_text: str, channel: str, msg_id: str, timestamp: str) -> tuple[str, dict]:
@@ -846,19 +1053,21 @@ def add_chat_message(room: Room, player_id: str, raw_text: str, channel: str, ms
             raise GameError("밤에만 직업 비밀 채팅을 사용할 수 있습니다.")
         if not sender.alive or not sender.role:
             raise GameError("생존한 플레이어만 직업 비밀 채팅을 사용할 수 있습니다.")
-        if sender.role not in SECRET_CHAT_ROLES:
+        is_joined_thief = sender.thief_joined_mafia
+        if sender.role not in SECRET_CHAT_ROLES and not is_joined_thief:
             raise GameError("마피아, 경찰, 의사만 밤 비밀 채팅을 사용할 수 있습니다.")
+        chat_role = "mafia" if is_joined_thief else sender.role
         msg = {
             "id": msg_id,
             "channel": "night",
-            "role": sender.role,
+            "role": chat_role,
             "senderId": sender.id,
             "senderNickname": sender.nickname,
             "text": text,
             "timestamp": timestamp,
         }
-        room.night_chats[sender.role].append(msg)
-        return f"role:{sender.role}", msg
+        room.night_chats[chat_role].append(msg)
+        return f"role:{chat_role}", msg
 
     if room.phase == "NIGHT":
         raise GameError("밤에는 전체 채팅을 보낼 수 없습니다.")
@@ -883,21 +1092,21 @@ def _format_ability_logs_for_viewer(room: Room, viewer: Player) -> list[dict]:
     if room.phase == "LOBBY" or viewer.role not in ABILITY_ROLES:
         return []
     raw_logs = room.ability_logs.get(viewer.role, [])
-    if viewer.role != "detective":
-        return list(raw_logs)
-
     formatted: list[dict] = []
     for item in raw_logs:
-        if item.get("isNoAbility") or item.get("usedOnId") == viewer.id:
-            used_label = f"{viewer.nickname}님(나)"
+        if "isNoAbility" in item:
+            if item.get("isNoAbility") or item.get("usedOnId") == viewer.id:
+                used_label = f"{viewer.nickname}님(나)"
+            else:
+                used_label = f"{item['usedOnNickname']}님"
+            formatted.append(
+                {
+                    **item,
+                    "summary": f"{item['targetNickname']}님 조사 → {used_label}에게 사용",
+                }
+            )
         else:
-            used_label = f"{item['usedOnNickname']}님"
-        formatted.append(
-            {
-                **item,
-                "summary": f"{item['targetNickname']}님 조사 → {used_label}에게 사용",
-            }
-        )
+            formatted.append(dict(item))
     return formatted
 
 
@@ -908,22 +1117,44 @@ def build_client_state(room: Room, viewer_id: str) -> dict:
     is_game_over = room.phase == "GAME_OVER"
 
     players_payload = []
+    actions = room.night_actions
+    can_see_same_role = viewer.role in MUTUAL_VISIBILITY_ROLES
+    has_joined_thief = any(p.thief_joined_mafia for p in room.players)
+    is_mafia_ally_view = (
+        not is_lobby
+        and has_joined_thief
+        and (viewer.role == "mafia" or viewer.thief_joined_mafia)
+    )
     for p in room.players:
         visible_note = p.note if (not is_lobby or p.id == viewer.id) else ""
 
         if is_game_over:
             visible_role = p.role
         elif not is_lobby and viewer.role and (
-            p.id == viewer.id or (viewer.role != "citizen" and p.role == viewer.role)
+            p.id == viewer.id or (can_see_same_role and p.role == viewer.role)
         ):
+            visible_role = p.role
+        elif is_mafia_ally_view and (p.role == "mafia" or p.thief_joined_mafia):
+            visible_role = p.role
+        elif not is_lobby and p.role == "soldier" and p.soldier_shield_used:
             visible_role = p.role
         else:
             visible_role = None
 
         if room.phase == "NIGHT":
+            same_night_team = is_mafia_ally_view and (
+                p.role == "mafia" or p.thief_joined_mafia
+            )
             visible_ready = (
                 p.ready
-                if (viewer.role and (p.id == viewer.id or (viewer.role != "citizen" and p.role == viewer.role)))
+                if (
+                    viewer.role
+                    and (
+                        p.id == viewer.id
+                        or same_night_team
+                        or (can_see_same_role and p.role == viewer.role)
+                    )
+                )
                 else False
             )
         else:
@@ -941,40 +1172,103 @@ def build_client_state(room: Room, viewer_id: str) -> dict:
                 "ready": visible_ready,
                 "isHost": p.id == room.host_id,
                 "isMe": p.id == viewer.id,
+                "soldierRevealed": bool(not is_lobby and p.role == "soldier" and p.soldier_shield_used),
             }
         )
 
     same_role_teammates: list[dict] = []
     if not is_lobby and viewer.role:
-        if viewer.role == "citizen":
+        if is_mafia_ally_view:
             same_role_teammates = [
-                {"id": viewer.id, "nickname": viewer.nickname, "alive": viewer.alive, "isMe": True}
+                {"id": p.id, "nickname": p.nickname, "alive": p.alive, "isMe": p.id == viewer.id}
+                for p in room.players
+                if p.role == "mafia" or p.thief_joined_mafia
             ]
-        else:
+        elif can_see_same_role:
             same_role_teammates = [
                 {"id": p.id, "nickname": p.nickname, "alive": p.alive, "isMe": p.id == viewer.id}
                 for p in room.players
                 if p.role == viewer.role
             ]
+        else:
+            same_role_teammates = [
+                {"id": viewer.id, "nickname": viewer.nickname, "alive": viewer.alive, "isMe": True}
+            ]
 
     night_state = None
     if room.phase == "NIGHT" and viewer.alive and viewer.role:
-        actions = room.night_actions
-        if viewer.role == "mafia":
+        eff_role = _effective_night_role(room, viewer)
+        if actions.thief_became_mafia and (viewer.role == "mafia" or viewer.thief_joined_mafia):
+            team_banner = "도둑과 마피아가 같은 팀이 되었습니다!"
+        elif is_mafia_ally_view:
+            team_banner = "도둑과 마피아 팀이 함께 행동 중입니다."
+        else:
+            team_banner = None
+        if viewer.id == actions.stolen_from_id:
+            night_state = {
+                "role": viewer.role,
+                "stolen": True,
+                "stolenMessage": "도둑이 당신의 능력을 훔쳐갔습니다ㅋ",
+                "teamBanner": team_banner,
+            }
+        elif viewer.id == actions.thief_actor_id and actions.thief_steal_failed:
+            night_state = {
+                "role": "thief",
+                "stealFailed": True,
+                "stealFailedMessage": "도둑질 실패",
+            }
+        elif viewer.role == "thief" and eff_role is None:
+            night_state = {
+                "role": "thief",
+                "noStealTarget": True,
+            }
+        elif eff_role == "mafia":
             night_state = {
                 "role": "mafia",
+                "isThiefAction": viewer.role == "thief",
                 "targetId": actions.mafia_target,
                 "selectorName": actions.mafia_selector_name,
                 "notice": room.night_notice_by_role.get("mafia"),
+                "teamBanner": team_banner,
             }
-        elif viewer.role == "doctor":
+        elif viewer.id == actions.thief_actor_id and eff_role == "doctor":
+            night_state = {
+                "role": "doctor",
+                "stolenFromRole": "doctor",
+                "isThiefAction": True,
+                "targetId": actions.thief_action_target,
+                "selectorName": viewer.nickname,
+                "notice": None,
+            }
+        elif viewer.id == actions.thief_actor_id and eff_role == "detective":
+            night_state = {
+                "role": "detective",
+                "stolenFromRole": "detective",
+                "isThiefAction": True,
+                "targetId": actions.thief_action_target,
+                "selectorName": viewer.nickname,
+                "notice": None,
+                "inProgress": viewer.ready,
+            }
+        elif viewer.id == actions.thief_actor_id and eff_role == "police":
+            night_state = {
+                "role": "police",
+                "stolenFromRole": "police",
+                "isThiefAction": True,
+                "targetId": actions.thief_action_target,
+                "selectorName": viewer.nickname,
+                "investigated": actions.thief_police_investigated,
+                "result": actions.thief_police_result,
+                "history": room.ability_logs.get("thief", []),
+            }
+        elif eff_role == "doctor":
             night_state = {
                 "role": "doctor",
                 "targetId": actions.doctor_target,
                 "selectorName": actions.doctor_selector_name,
                 "notice": room.night_notice_by_role.get("doctor"),
             }
-        elif viewer.role == "detective":
+        elif eff_role == "detective":
             night_state = {
                 "role": "detective",
                 "targetId": actions.detective_target,
@@ -982,7 +1276,7 @@ def build_client_state(room: Room, viewer_id: str) -> dict:
                 "notice": room.night_notice_by_role.get("detective"),
                 "inProgress": viewer.ready,
             }
-        elif viewer.role == "police":
+        elif eff_role == "police":
             night_state = {
                 "role": "police",
                 "targetId": actions.police_target,
@@ -1010,6 +1304,10 @@ def build_client_state(room: Room, viewer_id: str) -> dict:
     if room.phase == "FINAL_DEFENSE" and room.defense_ends_at is not None:
         defense_remaining_ms = max(0, int((room.defense_ends_at - time.monotonic()) * 1000))
 
+    role_reveal_remaining_ms = 0
+    if room.phase == "ROLE_REVEAL" and room.role_reveal_ends_at is not None:
+        role_reveal_remaining_ms = max(0, int((room.role_reveal_ends_at - time.monotonic()) * 1000))
+
     role_ok, role_err = validate_role_config(room)
 
     return {
@@ -1033,6 +1331,12 @@ def build_client_state(room: Room, viewer_id: str) -> dict:
             "myVote": room.votes.get(viewer.id) if room.phase == "DAY_VOTE" else None,
             "myApprovalVote": room.approval_votes.get(viewer.id) if room.phase == "APPROVAL_VOTE" else None,
             "soldierShieldUsed": viewer.soldier_shield_used if (not is_lobby and viewer.role == "soldier") else False,
+            "thiefJoinedMafia": viewer.thief_joined_mafia if (not is_lobby and viewer.role == "thief") else False,
+            "dayThiefTargetId": (
+                room.thief_steal_target_id
+                if (room.phase == "DAY_DISCUSSION" and viewer.alive and viewer.role == "thief" and not viewer.thief_joined_mafia)
+                else None
+            ),
         },
         "sameRoleTeammates": same_role_teammates,
         "abilityLogs": _format_ability_logs_for_viewer(room, viewer),
@@ -1043,6 +1347,7 @@ def build_client_state(room: Room, viewer_id: str) -> dict:
         ),
         "accusedPlayer": accused_payload,
         "defenseRemainingMs": defense_remaining_ms,
+        "roleRevealRemainingMs": role_reveal_remaining_ms,
         "players": players_payload,
         "nightState": night_state,
         "lastNightSummary": room.last_night_summary,
@@ -1052,11 +1357,17 @@ def build_client_state(room: Room, viewer_id: str) -> dict:
         "chats": {
             "day": room.day_chat,
             "night": (
-                room.night_chats.get(viewer.role, [])
+                room.night_chats.get(
+                    "mafia" if viewer.thief_joined_mafia else viewer.role,
+                    [],
+                )
                 if (
                     not is_lobby
-                    and viewer.role in SECRET_CHAT_ROLES
                     and (viewer.alive or is_game_over)
+                    and (
+                        viewer.role in SECRET_CHAT_ROLES
+                        or viewer.thief_joined_mafia
+                    )
                 )
                 else []
             ),

@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/static/styles.css" />
+  <link rel="stylesheet" href="/static/styles.css?v=2.0.0d" />
 </head>
 <body class="theme-lobby">
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
@@ -18,7 +18,7 @@
       <div class="brand-badge">ONLINE SOCIAL DEDUCTION</div>
       <div class="home-title-row">
         <h1 class="home-title">마피아24</h1>
-        <span class="version-tag">ver.1.1.4</span>
+        <span class="version-tag">ver.2.0.0</span>
         <button id="patch-notes-btn" class="btn btn-secondary btn-sm patch-notes-btn" type="button">
           패치노트
         </button>
@@ -89,8 +89,34 @@
           <strong id="my-role-pill-text">미정</strong>
           <button id="toggle-role-privacy-btn" class="btn-icon" type="button" title="내 직업 가리기/보기">가리기</button>
         </div>
-        <button id="toggle-sound-btn" class="btn btn-ghost btn-sm" type="button">효과음 ON</button>
-        <button id="toggle-bgm-btn" class="btn btn-ghost btn-sm" type="button">BGM ON</button>
+        <button id="room-patch-notes-btn" class="btn btn-ghost btn-sm" type="button">패치노트</button>
+        <button id="role-guide-btn" class="btn btn-ghost btn-sm" type="button">직업 설명서</button>
+        <div class="audio-control-group">
+          <button id="toggle-sound-btn" class="btn btn-ghost btn-sm" type="button">효과음 ON</button>
+          <input
+            id="sound-volume-slider"
+            class="volume-slider"
+            type="range"
+            min="0"
+            max="100"
+            step="1"
+            aria-label="효과음 볼륨"
+            title="효과음 볼륨"
+          />
+        </div>
+        <div class="audio-control-group">
+          <button id="toggle-bgm-btn" class="btn btn-ghost btn-sm" type="button">BGM ON</button>
+          <input
+            id="bgm-volume-slider"
+            class="volume-slider"
+            type="range"
+            min="0"
+            max="100"
+            step="1"
+            aria-label="BGM 볼륨"
+            title="BGM 볼륨"
+          />
+        </div>
         <button id="leave-room-btn" class="btn btn-ghost btn-sm" type="button">방 나가기</button>
       </div>
     </header>
@@ -122,7 +148,7 @@
 
             <div class="sub-card">
               <div class="sub-card-head">
-                <h3>내 특이 사항 <span class="private-tag">나만 보임</span></h3>
+                <h3>내 특이 사항</h3>
               </div>
               <p class="muted small-text">
                 작성하지 않아도 게임을 진행할 수 있습니다. 게임 시작 전까지는 본인만 볼 수 있고, 게임이 시작되면 모든 플레이어에게 내 닉네임 아래 작게 표시됩니다.
@@ -173,10 +199,10 @@
             </div>
 
             <div class="ready-area">
-              <p id="reveal-ready-progress" class="muted"></p>
-              <button id="confirm-role-btn" class="btn btn-primary btn-lg" type="button">
-                직업 확인 완료 (1일차 낮 시작)
-              </button>
+              <p id="reveal-ready-progress" class="muted">5초 후 1일차 낮이 시작됩니다.</p>
+              <div class="defense-timer-track">
+                <div id="role-reveal-progress-fill" class="defense-timer-fill"></div>
+              </div>
             </div>
           </div>
         </div>
@@ -192,6 +218,17 @@
 
           <div id="morning-summary-banner" class="summary-banner hidden"></div>
           <div id="private-morning-banner" class="summary-banner hidden"></div>
+
+          <div id="day-thief-card" class="sub-card thief-steal-card hidden">
+            <div class="sub-card-head">
+              <h3>도둑 능력 · 몰래 능력 훔치기</h3>
+              <span id="day-thief-status" class="count-pill">선택 대기</span>
+            </div>
+            <p class="muted small-text">
+              오늘 밤 능력을 훔칠 플레이어 1명을 몰래 선택하세요. (다른 플레이어에게는 보이지 않습니다)
+            </p>
+            <div id="day-thief-targets-grid" class="selectable-grid"></div>
+          </div>
 
           <div class="sub-card">
             <div class="sub-card-head">
@@ -236,14 +273,14 @@
           </div>
         </div>
 
-        <!-- FINAL DEFENSE (20s) -->
+        <!-- FINAL DEFENSE (10s) -->
         <div id="panel-final-defense" class="stage-card hidden">
           <div class="stage-header">
             <div>
               <h2 id="defense-title">최후의 반론</h2>
-              <p class="muted">최다 득표자가 20초 동안 자신을 변호합니다. 20초가 지나면 찬반 투표가 시작됩니다.</p>
+              <p class="muted">최다 득표자가 10초 동안 자신을 변호합니다. 10초가 지나면 찬반 투표가 시작됩니다.</p>
             </div>
-            <span id="defense-timer-pill" class="count-pill defense-timer-pill">20초</span>
+            <span id="defense-timer-pill" class="count-pill defense-timer-pill">10초</span>
           </div>
 
           <div id="defense-summary-banner" class="summary-banner danger"></div>
@@ -324,6 +361,13 @@
           </div>
 
           <div id="night-notice-banner" class="summary-banner info hidden"></div>
+          <div id="night-thief-team-banner" class="summary-banner hidden"></div>
+
+          <!-- Stolen / Thief Failed / Passive Thief Box -->
+          <div id="night-stolen-card" class="night-citizen-box stolen-box hidden">
+            <h3 id="night-stolen-headline"></h3>
+            <p id="night-stolen-desc" class="muted"></p>
+          </div>
 
           <!-- Active Non-Citizen Target Selection / Police Result -->
           <div id="night-action-area" class="hidden">
@@ -408,7 +452,7 @@
         </div>
       </section>
 
-      <!-- Right Sidebar: Roster + Chat -->
+      <!-- Right Sidebar: Roster + Chat + Notepad -->
       <aside class="side-column">
         <div class="side-card roster-card">
           <div class="side-card-head">
@@ -416,14 +460,6 @@
             <span id="roster-count" class="count-pill">0명</span>
           </div>
           <ul id="roster-list" class="roster-list"></ul>
-        </div>
-
-        <div id="notepad-card" class="side-card notepad-card hidden">
-          <div class="side-card-head">
-            <h3>능력 메모장</h3>
-            <span id="notepad-role-badge" class="count-pill">기록</span>
-          </div>
-          <div id="notepad-body" class="notepad-body"></div>
         </div>
 
         <div class="side-card chat-card">
@@ -443,7 +479,26 @@
             <button id="chat-send-btn" class="btn btn-primary btn-sm" type="submit">전송</button>
           </form>
         </div>
+
+        <div id="notepad-card" class="side-card notepad-card hidden">
+          <div class="side-card-head">
+            <h3>능력 메모장</h3>
+            <span id="notepad-role-badge" class="count-pill">기록</span>
+          </div>
+          <div id="notepad-body" class="notepad-body"></div>
+        </div>
       </aside>
+    </div>
+  </div>
+
+  <!-- Role Guide Modal -->
+  <div id="role-guide-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="role-guide-title">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <h2 id="role-guide-title">직업 설명서</h2>
+        <button id="close-role-guide-btn" class="btn-icon modal-close-btn" type="button" aria-label="닫기">✕</button>
+      </div>
+      <div id="role-guide-list" class="role-guide-list"></div>
     </div>
   </div>
 
@@ -458,6 +513,11 @@
     </div>
   </div>
 
-  <script src="/static/app.js"></script>
+  <!-- Day/Night Transition Curtain -->
+  <div id="phase-transition-overlay" class="phase-transition-overlay hidden" aria-hidden="true">
+    <div id="phase-transition-text" class="phase-transition-text"></div>
+  </div>
+
+  <script src="/static/app.js?v=2.0.0d"></script>
 </body>
 </html>

@@ -15,6 +15,7 @@ from .game_engine import (
     GameError,
     add_chat_message,
     advance_defense_to_approval,
+    advance_role_reveal_to_day,
     build_client_state,
     confirm_vote_result,
     eliminate_disconnected_player,
@@ -25,6 +26,7 @@ from .game_engine import (
     sanitize_nickname,
     sanitize_note,
     select_night_target,
+    select_thief_target,
     start_game,
     submit_approval_vote,
     submit_vote,
@@ -48,11 +50,39 @@ class RoomManager:
         self.connections: dict[tuple[str, str], WebSocket] = {}
         self._grace_tasks: dict[tuple[str, str], asyncio.Task[Any]] = {}
         self._defense_tasks: dict[str, asyncio.Task[Any]] = {}
+        self._role_reveal_tasks: dict[str, asyncio.Task[Any]] = {}
 
     def _cancel_defense_timer(self, code: str) -> None:
         task = self._defense_tasks.pop(code, None)
         if task and not task.done():
             task.cancel()
+
+    def _cancel_role_reveal_timer(self, code: str) -> None:
+        task = self._role_reveal_tasks.pop(code, None)
+        if task and not task.done():
+            task.cancel()
+
+    def _sync_role_reveal_timer(self, room: Room) -> None:
+        if room.phase == "ROLE_REVEAL":
+            existing = self._role_reveal_tasks.get(room.code)
+            if not existing or existing.done():
+                self._role_reveal_tasks[room.code] = asyncio.create_task(
+                    self._run_role_reveal_timer(room.code, room.role_reveal_duration_seconds)
+                )
+        else:
+            self._cancel_role_reveal_timer(room.code)
+
+    async def _run_role_reveal_timer(self, code: str, duration: float) -> None:
+        try:
+            await asyncio.sleep(max(0.05, duration))
+        except asyncio.CancelledError:
+            return
+        self._role_reveal_tasks.pop(code, None)
+        room = self.rooms.get(code)
+        if not room or room.phase != "ROLE_REVEAL":
+            return
+        advance_role_reveal_to_day(room)
+        await self.broadcast_state(room)
 
     def _sync_defense_timer(self, room: Room) -> None:
         if room.phase == "FINAL_DEFENSE":
@@ -213,6 +243,7 @@ class RoomManager:
             room.players = [p for p in room.players if p.id != player_id]
             if not room.players:
                 self._cancel_defense_timer(code)
+                self._cancel_role_reveal_timer(code)
                 self.rooms.pop(code, None)
                 return
             if room.host_id == player_id:
@@ -233,6 +264,7 @@ class RoomManager:
                 room.host_id = connected_next.id
         if not any(p.connected for p in room.players):
             self._cancel_defense_timer(code)
+            self._cancel_role_reveal_timer(code)
             self.rooms.pop(code, None)
             return
         await self.broadcast_state(room)
@@ -258,6 +290,8 @@ class RoomManager:
             toggle_role_reveal_ready(room, player_id)
         elif action == "toggle_day_ready":
             toggle_day_ready(room, player_id)
+        elif action == "select_thief_target":
+            select_thief_target(room, player_id, str(payload.get("targetId", "")))
         elif action == "submit_vote":
             target_id = SKIP_VOTE_ID if payload.get("skip") else str(payload.get("targetId", ""))
             submit_vote(room, player_id, target_id)
@@ -285,6 +319,7 @@ class RoomManager:
         else:
             raise GameError("지원하지 않는 요청입니다.")
 
+        self._sync_role_reveal_timer(room)
         self._sync_defense_timer(room)
         await self.broadcast_state(room)
 
@@ -311,7 +346,12 @@ class RoomManager:
                 allowed = not player.alive
             elif scope.startswith("role:"):
                 target_role = scope.split(":", 1)[1]
-                allowed = player.alive and player.role == target_role
+                is_joined_thief = (
+                    target_role == "mafia"
+                    and room.phase == "NIGHT"
+                    and player.thief_joined_mafia
+                )
+                allowed = player.alive and (player.role == target_role or is_joined_thief)
 
             if allowed:
                 try:

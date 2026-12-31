@@ -3,10 +3,26 @@
 
   const SESSION_KEY = 'mafia_online_session_v1';
   const SOUND_PREF_KEY = 'mafia24_sound_enabled_v1';
+  const SOUND_VOL_PREF_KEY = 'mafia24_sound_volume_v1';
   const BGM_PREF_KEY = 'mafia24_bgm_enabled_v1';
+  const BGM_VOL_PREF_KEY = 'mafia24_bgm_volume_v1';
   const SECRET_CHAT_ROLES = ['mafia', 'doctor', 'police'];
+  const MAX_ROLE_COUNTS = { thief: 1, detective: 1, soldier: 1 };
+  const FINAL_DEFENSE_MS = 10000;
+  const ROLE_REVEAL_MS = 5000;
+  const DAY_BGM_PHASES = ['LOBBY', 'DAY_DISCUSSION', 'DAY_VOTE', 'FINAL_DEFENSE', 'APPROVAL_VOTE', 'VOTE_RESULT'];
+  const ROLE_LABELS = {
+    mafia: '마피아',
+    thief: '도둑',
+    doctor: '의사',
+    police: '경찰',
+    detective: '탐정',
+    soldier: '군인',
+    citizen: '시민',
+  };
   const ROLE_INFO = [
     { key: 'mafia', label: '마피아' },
+    { key: 'thief', label: '도둑' },
     { key: 'doctor', label: '의사' },
     { key: 'police', label: '경찰' },
     { key: 'detective', label: '탐정' },
@@ -17,7 +33,10 @@
     {
       key: 'mafia',
       label: '마피아 팀',
-      roles: [{ key: 'mafia', label: '마피아' }],
+      roles: [
+        { key: 'mafia', label: '마피아' },
+        { key: 'thief', label: '도둑' },
+      ],
     },
     {
       key: 'citizen',
@@ -25,17 +44,91 @@
       roles: [
         { key: 'doctor', label: '의사' },
         { key: 'police', label: '경찰' },
+        { key: 'citizen', label: '시민' },
         { key: 'detective', label: '탐정' },
         { key: 'soldier', label: '군인' },
-        { key: 'citizen', label: '시민' },
+      ],
+    },
+  ];
+
+  const ROLE_GUIDE_TEAMS = [
+    {
+      key: 'mafia',
+      label: '마피아 팀',
+      roles: [
+        {
+          key: 'mafia',
+          label: '마피아',
+          badge: '공격 · 비밀 채팅',
+          desc: '밤마다 마피아끼리 비밀 대화를 나누고 제거할 플레이어 1명을 선택합니다. (같은 마피아끼리 서로 확인할 수 있으며, 여러 명이면 선택을 공유합니다)',
+        },
+        {
+          key: 'thief',
+          label: '도둑',
+          badge: '능력 강탈',
+          desc: '낮 동안 다른 플레이어 1명을 몰래 선택해 그날 밤 능력을 훔쳐 대신 사용합니다. (능력 없는 시민·군인을 선택하면 도둑질에 실패합니다. 마피아를 선택하면 직업은 도둑으로 유지된 채 마피아와 같은 팀이 되어 서로를 알게 되며, 이후 능력을 훔칠 수 없는 대신 밤마다 마피아와 함께 비밀 채팅·공격 능력을 사용합니다)',
+        },
+      ],
+    },
+    {
+      key: 'citizen',
+      label: '시민 팀',
+      roles: [
+        {
+          key: 'doctor',
+          label: '의사',
+          badge: '치료 · 비밀 채팅',
+          desc: '밤마다 의사끼리 비밀 대화를 나누고 마피아의 공격으로부터 살릴 플레이어 1명을 선택합니다. 자기 자신도 치료할 수 있으며, 같은 의사끼리 서로 확인할 수 있습니다.',
+        },
+        {
+          key: 'police',
+          label: '경찰',
+          badge: '조사 · 비밀 채팅',
+          desc: '밤마다 경찰끼리 비밀 대화를 나누고 의심되는 플레이어 1명을 선택해 마피아 여부를 확인합니다. (조사 성공/실패 표시, 같은 경찰끼리 서로 확인할 수 있습니다)',
+        },
+        {
+          key: 'detective',
+          label: '탐정',
+          badge: '행동 추적',
+          desc: '밤마다 플레이어 1명을 선택해 그날 밤 누구에게 능력을 사용했는지 조사합니다. 결과는 밤이 끝난 뒤 다음 날 낮에 본인에게만 공개되며, 능력을 쓰지 않았거나 뺏긴 대상은 탐정 본인에게 능력을 쓴 것으로 표시됩니다. (비밀 채팅 및 같은 직업 상호 확인 불가)',
+        },
+        {
+          key: 'soldier',
+          label: '군인',
+          badge: '1회 방어',
+          desc: '밤에는 별도 행동 없이 대기하지만 마피아의 공격을 최대 1회 버텨냅니다. 공격을 막아내면 다음 날 낮 모두에게 생존 사실과 군인 정체가 공개됩니다. (비밀 채팅 및 같은 직업 상호 확인 불가)',
+        },
+        {
+          key: 'citizen',
+          label: '시민',
+          badge: '추리 · 투표',
+          desc: '밤에 사용하는 특수 능력 없이 낮 대화와 투표를 통해 마피아 팀을 찾아내야 합니다. (비밀 채팅 및 같은 시민끼리 서로 확인 불가)',
+        },
       ],
     },
   ];
 
   const PATCH_NOTES = [
     {
-      version: 'ver.1.1.4',
+      version: 'ver.2.0.0',
       badge: '최신',
+      changes: [
+        '도둑 추가',
+        '메인 BGM 추가',
+        'BGM, 효과음 볼륨 조절',
+        '사회자 멘트 수정',
+        '직업 설명서 추가',
+        'UI 개선',
+        '편의성 개선',
+        '특수 직업 인원수 제한',
+        '도둑 리워크',
+        '시간대 전환 연출 추가',
+        '직업 확인 BGM 추가',
+      ],
+    },
+    {
+      version: 'ver.1.1.4',
+      badge: '이전 패치',
       changes: ['마피아/의사/경찰/시민 BGM 추가'],
     },
     {
@@ -72,7 +165,9 @@
     click: '/static/sounds/click.mp3',
   };
   const BGM_FILES = {
+    lobby_day: '/static/sounds/lobby_day_bgm.mp3',
     mafia: '/static/sounds/mafia_bgm.mp3',
+    thief: '/static/sounds/thief_bgm.mp3',
     police: '/static/sounds/police_bgm.mp3',
     doctor: '/static/sounds/doctor_bgm.mp3',
     citizen: '/static/sounds/citizen_bgm.mp3',
@@ -80,7 +175,6 @@
     soldier: '/static/sounds/soldier_bgm.mp3',
   };
   const TARGET_ACTIVE_RMS = 0.16;
-  const BGM_VOLUME = 0.28;
 
   let session = loadSession();
   let state = null;
@@ -92,8 +186,13 @@
   let renderedChatSignature = '';
   let localDefenseDeadline = 0;
   let defenseTimerInterval = null;
+  let localRoleRevealDeadline = 0;
+  let roleRevealTimerInterval = null;
+  let phaseTransitionTimer = null;
   let soundEnabled = loadBoolPref(SOUND_PREF_KEY, true);
+  let soundVolume = loadVolumePref(SOUND_VOL_PREF_KEY, 0.8);
   let bgmEnabled = loadBoolPref(BGM_PREF_KEY, true);
+  let bgmVolume = loadVolumePref(BGM_VOL_PREF_KEY, 0.28);
   let audioCtx = null;
   let bgmAudio = null;
   let activeBgmKey = null;
@@ -110,10 +209,32 @@
     }
   }
 
+  function loadVolumePref(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw === null) return fallback;
+      const num = Number(raw);
+      if (!Number.isFinite(num)) return fallback;
+      return Math.min(1, Math.max(0, num));
+    } catch {
+      return fallback;
+    }
+  }
+
   function saveSoundPref(enabled) {
     soundEnabled = enabled;
     try {
       localStorage.setItem(SOUND_PREF_KEY, String(enabled));
+    } catch {
+      // Ignore storage errors
+    }
+    updateSoundButton();
+  }
+
+  function saveSoundVolume(vol) {
+    soundVolume = Math.min(1, Math.max(0, vol));
+    try {
+      localStorage.setItem(SOUND_VOL_PREF_KEY, String(soundVolume));
     } catch {
       // Ignore storage errors
     }
@@ -131,10 +252,27 @@
     syncBgm();
   }
 
+  function saveBgmVolume(vol) {
+    bgmVolume = Math.min(1, Math.max(0, vol));
+    try {
+      localStorage.setItem(BGM_VOL_PREF_KEY, String(bgmVolume));
+    } catch {
+      // Ignore storage errors
+    }
+    if (bgmAudio) {
+      bgmAudio.volume = bgmVolume;
+    }
+    updateBgmButton();
+  }
+
   function updateSoundButton() {
     const btn = $('toggle-sound-btn');
     if (btn) {
       btn.textContent = soundEnabled ? '효과음 ON' : '효과음 OFF';
+    }
+    const slider = $('sound-volume-slider');
+    if (slider) {
+      slider.value = String(Math.round(soundVolume * 100));
     }
   }
 
@@ -142,6 +280,10 @@
     const btn = $('toggle-bgm-btn');
     if (btn) {
       btn.textContent = bgmEnabled ? 'BGM ON' : 'BGM OFF';
+    }
+    const slider = $('bgm-volume-slider');
+    if (slider) {
+      slider.value = String(Math.round(bgmVolume * 100));
     }
   }
 
@@ -159,16 +301,16 @@
 
   function syncBgm() {
     let desiredKey = null;
-    if (
-      bgmEnabled &&
-      session &&
-      state &&
-      state.phase === 'NIGHT' &&
-      state.me &&
-      state.me.alive &&
-      BGM_FILES[state.me.role]
-    ) {
-      desiredKey = state.me.role;
+    if (bgmEnabled && session && state) {
+      if (DAY_BGM_PHASES.includes(state.phase)) {
+        desiredKey = 'lobby_day';
+      } else if (
+        (state.phase === 'ROLE_REVEAL' || (state.phase === 'NIGHT' && state.me.alive)) &&
+        state.me &&
+        BGM_FILES[state.me.role]
+      ) {
+        desiredKey = state.me.role;
+      }
     }
 
     if (!desiredKey) {
@@ -191,12 +333,14 @@
       activeBgmKey = desiredKey;
       bgmAudio.src = url;
       bgmAudio.loop = true;
-      bgmAudio.volume = BGM_VOLUME;
+      bgmAudio.volume = bgmVolume;
       bgmAudio.currentTime = 0;
       bgmAudio.play().catch(() => {});
     } else if (bgmAudio.paused) {
-      bgmAudio.volume = BGM_VOLUME;
+      bgmAudio.volume = bgmVolume;
       bgmAudio.play().catch(() => {});
+    } else {
+      bgmAudio.volume = bgmVolume;
     }
   }
 
@@ -276,7 +420,7 @@
   }
 
   async function playSound(key) {
-    if (!soundEnabled) return;
+    if (!soundEnabled || soundVolume <= 0) return;
     const ctx = ensureAudioContext();
     if (ctx) {
       try {
@@ -288,7 +432,7 @@
           const source = ctx.createBufferSource();
           source.buffer = buffer;
           const gainNode = ctx.createGain();
-          gainNode.gain.value = soundGains[key] ?? 0.8;
+          gainNode.gain.value = (soundGains[key] ?? 0.8) * soundVolume;
           source.connect(gainNode);
           gainNode.connect(ctx.destination);
           source.start(0);
@@ -303,7 +447,7 @@
     if (url) {
       try {
         const audio = new Audio(url);
-        audio.volume = Math.min(1, soundGains[key] ?? 0.7);
+        audio.volume = Math.min(1, (soundGains[key] ?? 0.7) * soundVolume);
         audio.play().catch(() => {});
       } catch {
         // Ignore playback errors
@@ -313,6 +457,34 @@
 
   // DOM helpers
   const $ = (id) => document.getElementById(id);
+
+  function hidePhaseTransition() {
+    if (phaseTransitionTimer) {
+      clearTimeout(phaseTransitionTimer);
+      phaseTransitionTimer = null;
+    }
+    const overlay = $('phase-transition-overlay');
+    if (overlay) {
+      overlay.classList.add('hidden');
+      overlay.classList.remove('is-day', 'is-night');
+    }
+  }
+
+  function showPhaseTransition(label, kind) {
+    const overlay = $('phase-transition-overlay');
+    const textEl = $('phase-transition-text');
+    if (!overlay || !textEl) return;
+
+    hidePhaseTransition();
+    textEl.textContent = label;
+    overlay.classList.remove('hidden');
+    void overlay.offsetWidth;
+    overlay.classList.add(kind === 'day' ? 'is-day' : 'is-night');
+
+    phaseTransitionTimer = setTimeout(() => {
+      hidePhaseTransition();
+    }, 2150);
+  }
 
   function showToast(text, kind = 'info') {
     const container = $('toast-container');
@@ -396,19 +568,32 @@
 
       if (data.type === 'state') {
         const prevPhase = state ? state.phase : null;
+        const prevDay = state ? state.day : null;
         state = data.state;
         if (state.phase !== prevPhase && state.phase === 'DAY_VOTE') {
           selectedVoteTargetId = state.me.myVote || null;
+        }
+        if (state.phase === 'ROLE_REVEAL' && prevPhase !== 'ROLE_REVEAL') {
+          localRoleRevealDeadline = Date.now() + (state.roleRevealRemainingMs || 0);
         }
         if (state.phase === 'FINAL_DEFENSE') {
           localDefenseDeadline = Date.now() + (state.defenseRemainingMs || 0);
         }
         if (prevPhase && prevPhase !== 'GAME_OVER' && state.phase === 'GAME_OVER') {
-          const myTeam = state.me.role === 'mafia' ? 'mafia' : 'citizen';
+          const myTeam = ['mafia', 'thief'].includes(state.me.role) ? 'mafia' : 'citizen';
           if (state.winner === myTeam) {
             playSound('victory');
           } else if (state.winner) {
             playSound('defeat');
+          }
+        }
+        if (prevPhase && (state.phase !== prevPhase || state.day !== prevDay)) {
+          if (state.phase === 'DAY_DISCUSSION') {
+            showPhaseTransition(`${state.day}일차 낮`, 'day');
+          } else if (state.phase === 'NIGHT') {
+            showPhaseTransition(`${state.day}일차 밤`, 'night');
+          } else {
+            hidePhaseTransition();
           }
         }
         render();
@@ -561,10 +746,29 @@
     return span;
   }
 
+  function createCardTitleGroup(p, { useMeSuffix = true, showRoleBadge = false } = {}) {
+    const group = document.createElement('div');
+    group.className = 'card-title-group';
+    const nick = document.createElement('span');
+    nick.className = 'card-nick';
+    nick.textContent = useMeSuffix && p.isMe ? `${p.nickname} (나)` : p.nickname;
+    group.appendChild(nick);
+
+    const shouldShowRole = p.roleLabel && (showRoleBadge || p.soldierRevealed);
+    if (shouldShowRole) {
+      const badge = document.createElement('span');
+      badge.className = `mini-badge role-${p.role}`;
+      badge.textContent = p.roleLabel;
+      group.appendChild(badge);
+    }
+    return group;
+  }
+
   function render() {
     updateTheme();
     syncBgm();
     if (!session || !state) {
+      hidePhaseTransition();
       $('home-screen').classList.remove('hidden');
       $('room-screen').classList.add('hidden');
       return;
@@ -608,6 +812,10 @@
     ];
     panels.forEach((id) => $(id).classList.add('hidden'));
 
+    if (state.phase !== 'ROLE_REVEAL' && roleRevealTimerInterval) {
+      clearInterval(roleRevealTimerInterval);
+      roleRevealTimerInterval = null;
+    }
     if (state.phase !== 'FINAL_DEFENSE' && defenseTimerInterval) {
       clearInterval(defenseTimerInterval);
       defenseTimerInterval = null;
@@ -714,7 +922,8 @@
         plusBtn.type = 'button';
         plusBtn.className = 'stepper-btn';
         plusBtn.textContent = '+';
-        plusBtn.disabled = !isHost;
+        const maxCount = MAX_ROLE_COUNTS[key];
+        plusBtn.disabled = !isHost || (maxCount !== undefined && (state.roleConfig[key] || 0) >= maxCount);
         plusBtn.onclick = () => changeRoleCount(key, 1);
 
         stepper.append(minusBtn, valSpan, plusBtn);
@@ -747,7 +956,9 @@
 
   function changeRoleCount(roleKey, delta) {
     const nextConfig = { ...state.roleConfig };
-    nextConfig[roleKey] = Math.max(0, (nextConfig[roleKey] || 0) + delta);
+    const nextVal = Math.max(0, (nextConfig[roleKey] || 0) + delta);
+    const maxCount = MAX_ROLE_COUNTS[roleKey];
+    nextConfig[roleKey] = maxCount !== undefined ? Math.min(maxCount, nextVal) : nextVal;
     sendWs({ action: 'update_role_config', roleConfig: nextConfig });
   }
 
@@ -760,10 +971,10 @@
     const teamList = $('reveal-teammates-list');
     teamList.innerHTML = '';
     const teammates = state.sameRoleTeammates || [];
-    if (state.me.role === 'citizen') {
+    if (!SECRET_CHAT_ROLES.includes(state.me.role)) {
       const info = document.createElement('span');
       info.className = 'muted small-text';
-      info.textContent = '시민은 서로 누가 시민인지 알 수 없습니다.';
+      info.textContent = `${state.me.roleLabel || '이 직업'}은 서로 같은 직업인지 알 수 없습니다.`;
       teamList.appendChild(info);
     } else if (teammates.length <= 1) {
       const empty = document.createElement('span');
@@ -779,16 +990,20 @@
       });
     }
 
-    const readyCount = state.players.filter((p) => p.ready).length;
-    $('reveal-ready-progress').textContent = `직업 확인 완료: ${readyCount} / ${state.players.length}명`;
+    updateRoleRevealCountdown();
+    if (!roleRevealTimerInterval) {
+      roleRevealTimerInterval = setInterval(updateRoleRevealCountdown, 150);
+    }
+  }
 
-    const btn = $('confirm-role-btn');
-    if (state.me.ready) {
-      btn.textContent = '확인 완료됨 (대기 중...)';
-      btn.classList.add('active-toggle');
-    } else {
-      btn.textContent = '직업 확인 완료 (1일차 낮 시작)';
-      btn.classList.remove('active-toggle');
+  function updateRoleRevealCountdown() {
+    const remainingMs = Math.max(0, localRoleRevealDeadline - Date.now());
+    const remainingSec = Math.ceil(remainingMs / 1000);
+    const pct = Math.max(0, Math.min(100, (remainingMs / ROLE_REVEAL_MS) * 100));
+    $('reveal-ready-progress').textContent = `${remainingSec}초 후 1일차 낮이 시작됩니다.`;
+    const fill = $('role-reveal-progress-fill');
+    if (fill) {
+      fill.style.width = `${pct}%`;
     }
   }
 
@@ -824,6 +1039,47 @@
     }
 
     const alivePlayers = state.players.filter((p) => p.alive);
+    const thiefCard = $('day-thief-card');
+    if (state.me.alive && state.me.role === 'thief') {
+      thiefCard.classList.remove('hidden');
+      const thiefGrid = $('day-thief-targets-grid');
+      thiefGrid.innerHTML = '';
+      if (state.me.thiefJoinedMafia) {
+        $('day-thief-status').textContent = '마피아 팀 합류';
+        const info = document.createElement('p');
+        info.className = 'muted small-text';
+        info.textContent = '마피아와 같은 팀이 되어 더 이상 다른 플레이어의 능력을 훔칠 수 없습니다.';
+        thiefGrid.appendChild(info);
+      } else {
+        const stealTarget = alivePlayers.find((p) => p.id === state.me.dayThiefTargetId);
+        $('day-thief-status').textContent = stealTarget
+          ? `${stealTarget.nickname}님 선택됨`
+          : '선택 대기';
+        alivePlayers
+          .filter((p) => !p.isMe)
+          .forEach((p) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'select-card';
+            if (state.me.dayThiefTargetId === p.id) {
+              btn.classList.add('selected');
+            }
+            btn.onclick = () => sendWs({ action: 'select_thief_target', targetId: p.id });
+
+            const top = document.createElement('div');
+            top.className = 'card-top-row';
+            top.appendChild(createCardTitleGroup(p, { useMeSuffix: false }));
+            btn.appendChild(top);
+
+            const noteEl = createPlayerNoteEl(p.note);
+            if (noteEl) btn.appendChild(noteEl);
+            thiefGrid.appendChild(btn);
+          });
+      }
+    } else {
+      thiefCard.classList.add('hidden');
+    }
+
     const readyCount = alivePlayers.filter((p) => p.ready).length;
     const actionName = state.day === 1 ? '준비 완료' : '투표 시작';
     $('day-ready-count').textContent = `${actionName} ${readyCount} / ${alivePlayers.length}명`;
@@ -836,10 +1092,7 @@
 
       const top = document.createElement('div');
       top.className = 'card-top-row';
-      const nick = document.createElement('span');
-      nick.className = 'card-nick';
-      nick.textContent = p.isMe ? `${p.nickname} (나)` : p.nickname;
-      top.appendChild(nick);
+      top.appendChild(createCardTitleGroup(p));
 
       const badge = document.createElement('span');
       if (!p.alive) {
@@ -909,10 +1162,7 @@
 
       const top = document.createElement('div');
       top.className = 'card-top-row';
-      const nick = document.createElement('span');
-      nick.className = 'card-nick';
-      nick.textContent = p.isMe ? `${p.nickname} (나)` : p.nickname;
-      top.appendChild(nick);
+      top.appendChild(createCardTitleGroup(p));
 
       if (p.ready) {
         const b = document.createElement('span');
@@ -961,7 +1211,7 @@
   function updateDefenseCountdown() {
     const remainingMs = Math.max(0, localDefenseDeadline - Date.now());
     const remainingSec = Math.ceil(remainingMs / 1000);
-    const pct = Math.max(0, Math.min(100, (remainingMs / 20000) * 100));
+    const pct = Math.max(0, Math.min(100, (remainingMs / FINAL_DEFENSE_MS) * 100));
     $('defense-timer-pill').textContent = `${remainingSec}초`;
     $('defense-progress-fill').style.width = `${pct}%`;
   }
@@ -1050,6 +1300,47 @@
     }
 
     const alivePlayers = state.players.filter((p) => p.alive);
+    const thiefCard = $('day-thief-card');
+    if (state.me.alive && state.me.role === 'thief') {
+      thiefCard.classList.remove('hidden');
+      const thiefGrid = $('day-thief-targets-grid');
+      thiefGrid.innerHTML = '';
+      if (state.me.thiefJoinedMafia) {
+        $('day-thief-status').textContent = '마피아 팀 합류';
+        const info = document.createElement('p');
+        info.className = 'muted small-text';
+        info.textContent = '마피아와 같은 팀이 되어 더 이상 다른 플레이어의 능력을 훔칠 수 없습니다.';
+        thiefGrid.appendChild(info);
+      } else {
+        const stealTarget = alivePlayers.find((p) => p.id === state.me.dayThiefTargetId);
+        $('day-thief-status').textContent = stealTarget
+          ? `${stealTarget.nickname}님 선택됨`
+          : '선택 대기';
+        alivePlayers
+          .filter((p) => !p.isMe)
+          .forEach((p) => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'select-card';
+            if (state.me.dayThiefTargetId === p.id) {
+              btn.classList.add('selected');
+            }
+            btn.onclick = () => sendWs({ action: 'select_thief_target', targetId: p.id });
+
+            const top = document.createElement('div');
+            top.className = 'card-top-row';
+            top.appendChild(createCardTitleGroup(p, { useMeSuffix: false }));
+            btn.appendChild(top);
+
+            const noteEl = createPlayerNoteEl(p.note);
+            if (noteEl) btn.appendChild(noteEl);
+            thiefGrid.appendChild(btn);
+          });
+      }
+    } else {
+      thiefCard.classList.add('hidden');
+    }
+
     const readyCount = alivePlayers.filter((p) => p.ready).length;
     $('vote-result-ready-progress').textContent = `확인 완료: ${readyCount} / ${alivePlayers.length}명`;
 
@@ -1112,12 +1403,16 @@
     const citizenArea = $('night-citizen-area');
     const deadArea = $('night-dead-area');
     const noticeBanner = $('night-notice-banner');
+    const thiefTeamBanner = $('night-thief-team-banner');
+    const stolenCard = $('night-stolen-card');
     const detectiveWaitCard = $('detective-waiting-card');
 
     actionArea.classList.add('hidden');
     citizenArea.classList.add('hidden');
     deadArea.classList.add('hidden');
     noticeBanner.classList.add('hidden');
+    thiefTeamBanner.className = 'summary-banner hidden';
+    stolenCard.classList.add('hidden');
     detectiveWaitCard.classList.add('hidden');
 
     if (!state.me.alive) {
@@ -1127,6 +1422,39 @@
     }
 
     const ns = state.nightState || {};
+    if (ns.teamBanner) {
+      thiefTeamBanner.textContent = ns.teamBanner;
+      thiefTeamBanner.className = 'summary-banner danger';
+    } else if (ns.isThiefAction && ns.stolenFromRole) {
+      const stolenLabel = ROLE_LABELS[ns.stolenFromRole] || ns.stolenFromRole;
+      thiefTeamBanner.textContent = `도둑 능력 발동 · 오늘 밤에는 훔친 '${stolenLabel}' 능력을 사용합니다.`;
+      thiefTeamBanner.className = 'summary-banner info';
+    }
+
+    if (ns.stolen) {
+      $('night-subtitle').textContent = '오늘 밤에는 능력을 사용할 수 없습니다.';
+      $('night-stolen-headline').textContent = ns.stolenMessage || '도둑이 당신의 능력을 훔쳐갔습니다ㅋ';
+      $('night-stolen-desc').textContent = '다른 플레이어들이 밤 행동을 마칠 때까지 기다려 주세요. 다음 날 다시 원래대로 돌아옵니다.';
+      stolenCard.classList.remove('hidden');
+      return;
+    }
+
+    if (ns.stealFailed) {
+      $('night-subtitle').textContent = '오늘 밤에는 아무 능력도 사용할 수 없습니다.';
+      $('night-stolen-headline').textContent = ns.stealFailedMessage || '도둑질 실패';
+      $('night-stolen-desc').textContent = '능력이 없는 직업을 선택해 오늘 밤에는 행동할 수 없습니다.';
+      stolenCard.classList.remove('hidden');
+      return;
+    }
+
+    if (ns.noStealTarget) {
+      $('night-subtitle').textContent = '밤이 끝날 때까지 대기해 주세요.';
+      $('night-stolen-headline').textContent = '도둑 · 밤 대기 중';
+      $('night-stolen-desc').textContent = '낮에 능력을 훔친 플레이어가 없어 오늘 밤에는 대기합니다.';
+      stolenCard.classList.remove('hidden');
+      return;
+    }
+
     if (state.me.role === 'citizen' || state.me.role === 'soldier') {
       $('night-subtitle').textContent =
         state.me.role === 'soldier'
@@ -1148,6 +1476,7 @@
       return;
     }
 
+    const activeRole = ns.role || state.me.role;
     actionArea.classList.remove('hidden');
     const roleSubtitles = {
       mafia: '죽일 플레이어 1명을 선택하고 준비 완료 버튼을 누르세요. (마피아가 여러 명이면 선택을 공유합니다)',
@@ -1155,7 +1484,7 @@
       police: '조사할 플레이어 1명을 선택하고 조사 버튼을 누르세요. (경찰이 여러 명이면 선택을 공유합니다)',
       detective: '그날 밤 누구에게 능력을 사용했는지 조사할 플레이어 1명을 선택하고 준비 완료를 누르세요.',
     };
-    $('night-subtitle').textContent = roleSubtitles[state.me.role] || '';
+    $('night-subtitle').textContent = roleSubtitles[activeRole] || '';
 
     if (ns.notice) {
       noticeBanner.textContent = ns.notice;
@@ -1175,8 +1504,8 @@
     investBtn.classList.add('hidden');
     readyBtn.classList.remove('hidden');
 
-    const isPoliceInvestigated = state.me.role === 'police' && ns.investigated;
-    const isDetectiveWaiting = state.me.role === 'detective' && ns.inProgress;
+    const isPoliceInvestigated = activeRole === 'police' && ns.investigated;
+    const isDetectiveWaiting = activeRole === 'detective' && ns.inProgress;
     if (isPoliceInvestigated && ns.result) {
       targetsGrid.classList.add('hidden');
       sharedBar.classList.add('hidden');
@@ -1217,17 +1546,8 @@
 
         const top = document.createElement('div');
         top.className = 'card-top-row';
-        const nick = document.createElement('span');
-        nick.className = 'card-nick';
-        nick.textContent = p.isMe ? `${p.nickname} (나)` : p.nickname;
-        top.appendChild(nick);
-
-        if (p.role === state.me.role) {
-          const b = document.createElement('span');
-          b.className = `mini-badge role-${p.role}`;
-          b.textContent = p.roleLabel;
-          top.appendChild(b);
-        }
+        const isVisibleTeammate = p.role && (p.role === activeRole || (ns.teamBanner && ['mafia', 'thief'].includes(p.role)));
+        top.appendChild(createCardTitleGroup(p, { showRoleBadge: Boolean(isVisibleTeammate) }));
         card.appendChild(top);
 
         const noteEl = createPlayerNoteEl(p.note);
@@ -1236,7 +1556,7 @@
       });
     }
 
-    if (state.me.role === 'police') {
+    if (activeRole === 'police') {
       if (!ns.investigated) {
         investBtn.classList.remove('hidden');
         investBtn.disabled = !ns.targetId;
@@ -1261,12 +1581,24 @@
       readyBtn.disabled = !ns.targetId && !state.me.ready;
     }
 
-    const aliveTeammates = (state.sameRoleTeammates || []).filter((t) => t.alive);
-    const readyTeammates = state.players.filter(
-      (p) => p.alive && p.role === state.me.role && p.ready
-    ).length;
-    $('night-teammates-ready-msg').textContent =
-      `같은 직업(${state.me.roleLabel}) 준비 완료: ${readyTeammates} / ${aliveTeammates.length}명`;
+    if (ns.isThiefAction && activeRole !== 'mafia') {
+      $('night-teammates-ready-msg').textContent = state.me.ready
+        ? '준비 완료됨 · 다른 플레이어를 기다리는 중입니다.'
+        : '훔친 능력의 대상을 선택한 뒤 준비 완료를 누르세요.';
+    } else if (!SECRET_CHAT_ROLES.includes(activeRole)) {
+      $('night-teammates-ready-msg').textContent = state.me.ready
+        ? '준비 완료됨 · 다른 플레이어를 기다리는 중입니다.'
+        : '대상을 선택한 뒤 준비 완료를 누르세요.';
+    } else {
+      const aliveTeammates = (state.sameRoleTeammates || []).filter((t) => t.alive);
+      const teammateIds = new Set(aliveTeammates.map((t) => t.id));
+      const readyTeammates = state.players.filter(
+        (p) => p.alive && (teammateIds.has(p.id) || p.role === activeRole) && p.ready
+      ).length;
+      const teamName = ns.teamBanner ? '마피아 팀(도둑 합류)' : (state.me.roleLabel || '');
+      $('night-teammates-ready-msg').textContent =
+        `${teamName} 준비 완료: ${readyTeammates} / ${aliveTeammates.length}명`;
+    }
 
     readyBtn.textContent = state.me.ready ? '준비 완료 취소' : '준비 완료';
     readyBtn.classList.toggle('active-toggle', state.me.ready);
@@ -1318,10 +1650,7 @@
 
       const top = document.createElement('div');
       top.className = 'card-top-row';
-      const nick = document.createElement('span');
-      nick.className = 'card-nick';
-      nick.textContent = p.isMe ? `${p.nickname} (나)` : p.nickname;
-      top.appendChild(nick);
+      top.appendChild(createCardTitleGroup(p));
 
       const badge = document.createElement('span');
       badge.className = `mini-badge role-${p.role}`;
@@ -1345,7 +1674,7 @@
     const canHaveNotepad =
       state &&
       state.phase !== 'LOBBY' &&
-      ['mafia', 'doctor', 'police', 'detective'].includes(state.me.role);
+      ['mafia', 'thief', 'doctor', 'police', 'detective'].includes(state.me.role);
 
     if (!canHaveNotepad) {
       card.classList.add('hidden');
@@ -1488,15 +1817,19 @@
     }
 
     if (state.phase === 'NIGHT') {
-      if (SECRET_CHAT_ROLES.includes(state.me.role)) {
+      const isJoinedThiefNight =
+        state.me.role === 'thief' &&
+        (state.me.thiefJoinedMafia || (state.nightState && Boolean(state.nightState.teamBanner)));
+      if (SECRET_CHAT_ROLES.includes(state.me.role) || isJoinedThiefNight) {
+        const chatRoleLabel = isJoinedThiefNight ? '마피아' : (state.me.roleLabel || '직업');
         return {
           channel: 'night',
           list: state.chats.night || [],
-          title: `${state.me.roleLabel || '직업'} 비밀 채팅`,
-          badge: '같은 직업 전용',
+          title: `${chatRoleLabel} 비밀 채팅`,
+          badge: isJoinedThiefNight ? '마피아 팀 전용' : '같은 직업 전용',
           badgeClass: 'secret',
           canSend: true,
-          placeholder: `${state.me.roleLabel || '같은 직업'}끼리만 보이는 비밀 채팅...`,
+          placeholder: `${chatRoleLabel}끼리만 보이는 비밀 채팅...`,
           emptyText: '아직 대화 내용이 없습니다.',
         };
       }
@@ -1523,7 +1856,7 @@
         badgeClass: isAccused ? '' : 'dead',
         canSend: Boolean(isAccused),
         placeholder: isAccused
-          ? '20초 동안 자신을 변호하세요...'
+          ? '10초 동안 자신을 변호하세요...'
           : `${accused ? accused.nickname : '지목된 플레이어'}님의 최후의 반론 시간입니다...`,
         emptyText: '아직 대화 내용이 없습니다.',
       };
@@ -1687,7 +2020,6 @@
       }
     });
 
-    $('confirm-role-btn').onclick = () => sendWs({ action: 'confirm_role' });
     $('day-action-btn').onclick = () => sendWs({ action: 'toggle_day_ready' });
     $('submit-vote-btn').onclick = () => {
       if (selectedVoteTargetId) {
@@ -1706,10 +2038,11 @@
     $('confirm-vote-result-btn').onclick = () => sendWs({ action: 'confirm_vote_result' });
     $('police-investigate-btn').onclick = () => sendWs({ action: 'investigate_police' });
     $('night-ready-btn').onclick = () => {
+      const activeNightRole = state && state.nightState ? state.nightState.role : (state && state.me ? state.me.role : null);
       if (
         state &&
         state.phase === 'NIGHT' &&
-        state.me.role === 'mafia' &&
+        activeNightRole === 'mafia' &&
         !state.me.ready &&
         state.nightState &&
         state.nightState.targetId
@@ -1723,11 +2056,28 @@
     $('toggle-sound-btn').onclick = () => {
       saveSoundPref(!soundEnabled);
     };
+    $('sound-volume-slider').oninput = (e) => {
+      const pct = Number(e.target.value);
+      saveSoundVolume(pct / 100);
+    };
     $('toggle-bgm-btn').onclick = () => {
       saveBgmPref(!bgmEnabled);
     };
+    $('bgm-volume-slider').oninput = (e) => {
+      const pct = Number(e.target.value);
+      saveBgmVolume(pct / 100);
+    };
+
+    $('role-guide-btn').onclick = openRoleGuideModal;
+    $('close-role-guide-btn').onclick = closeRoleGuideModal;
+    $('role-guide-modal').onclick = (e) => {
+      if (e.target === $('role-guide-modal')) {
+        closeRoleGuideModal();
+      }
+    };
 
     $('patch-notes-btn').onclick = openPatchNotesModal;
+    $('room-patch-notes-btn').onclick = openPatchNotesModal;
     $('close-patch-notes-btn').onclick = closePatchNotesModal;
     $('patch-notes-modal').onclick = (e) => {
       if (e.target === $('patch-notes-modal')) {
@@ -1735,8 +2085,13 @@
       }
     };
     document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape' && !$('patch-notes-modal').classList.contains('hidden')) {
-        closePatchNotesModal();
+      if (e.key === 'Escape') {
+        if (!$('role-guide-modal').classList.contains('hidden')) {
+          closeRoleGuideModal();
+        }
+        if (!$('patch-notes-modal').classList.contains('hidden')) {
+          closePatchNotesModal();
+        }
       }
     });
 
@@ -1759,11 +2114,12 @@
           }
           return;
         }
+        const activeNightRole = state && state.nightState ? state.nightState.role : (state && state.me ? state.me.role : null);
         if (
           btn.id === 'night-ready-btn' &&
           state &&
           state.phase === 'NIGHT' &&
-          state.me.role === 'mafia' &&
+          activeNightRole === 'mafia' &&
           !state.me.ready &&
           state.nightState &&
           state.nightState.targetId
@@ -1824,6 +2180,59 @@
 
       list.appendChild(box);
     });
+  }
+
+  function renderRoleGuide() {
+    const list = $('role-guide-list');
+    list.innerHTML = '';
+    ROLE_GUIDE_TEAMS.forEach((team) => {
+      const section = document.createElement('div');
+      section.className = 'role-guide-section';
+
+      const title = document.createElement('div');
+      title.className = `role-team-title ${team.key}`;
+      title.textContent = team.label;
+      section.appendChild(title);
+
+      team.roles.forEach((role) => {
+        const card = document.createElement('div');
+        card.className = 'role-guide-item';
+
+        const head = document.createElement('div');
+        head.className = 'role-guide-head';
+
+        const dot = document.createElement('span');
+        dot.className = `role-dot ${role.key}`;
+
+        const name = document.createElement('span');
+        name.className = 'role-guide-name';
+        name.textContent = role.label;
+
+        const badge = document.createElement('span');
+        badge.className = `mini-badge role-${role.key}`;
+        badge.textContent = role.badge;
+
+        head.append(dot, name, badge);
+
+        const desc = document.createElement('p');
+        desc.className = 'role-guide-desc';
+        desc.textContent = role.desc;
+
+        card.append(head, desc);
+        section.appendChild(card);
+      });
+
+      list.appendChild(section);
+    });
+  }
+
+  function openRoleGuideModal() {
+    renderRoleGuide();
+    $('role-guide-modal').classList.remove('hidden');
+  }
+
+  function closeRoleGuideModal() {
+    $('role-guide-modal').classList.add('hidden');
   }
 
   function openPatchNotesModal() {

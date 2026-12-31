@@ -10,11 +10,13 @@ from server.game_engine import (
     GameError,
     add_chat_message,
     advance_defense_to_approval,
+    advance_role_reveal_to_day,
     build_client_state,
     confirm_vote_result,
     investigate_police,
     return_to_lobby,
     select_night_target,
+    select_thief_target,
     start_game,
     submit_approval_vote,
     submit_vote,
@@ -24,7 +26,7 @@ from server.game_engine import (
     update_player_note,
     update_role_config,
 )
-from server.models import SKIP_VOTE_ID
+from server.models import FINAL_DEFENSE_SECONDS, ROLE_REVEAL_SECONDS, SKIP_VOTE_ID
 from server.room_manager import RoomManager
 
 
@@ -105,19 +107,68 @@ class MafiaGameEngineTests(unittest.TestCase):
             else:
                 self.assertIsNone(p_view["role"])
 
-        # Citizens must NOT see who other Citizens are
+        # Final defense duration is 10 seconds and role reveal auto-advance is 5 seconds
+        self.assertEqual(FINAL_DEFENSE_SECONDS, 10.0)
+        self.assertEqual(ROLE_REVEAL_SECONDS, 5.0)
+        self.assertEqual(room.defense_duration_seconds, 10.0)
+        self.assertEqual(room.role_reveal_duration_seconds, 5.0)
+        self.assertGreater(build_client_state(room, host.id)["roleRevealRemainingMs"], 0)
+        advance_role_reveal_to_day(room)
+        self.assertEqual(room.phase, "DAY_DISCUSSION")
+        self.assertEqual(room.day, 1)
         room.phase = "LOBBY"
-        update_role_config(room, host.id, {"mafia": 1, "doctor": 1, "police": 1, "citizen": 3})
+        start_game(room, host.id, rng=random.Random(7))
+
+        # Citizens must NOT see who shares their role, while thief/detective/soldier are limited to max 1
+        for restricted_role in ("thief", "detective", "soldier"):
+            with self.assertRaises(GameError):
+                update_role_config(
+                    room,
+                    host.id,
+                    {"mafia": 1, "doctor": 1, "police": 1, restricted_role: 2, "citizen": 1},
+                )
+
+        room.phase = "LOBBY"
+        update_role_config(room, host.id, {"mafia": 1, "police": 1, "citizen": 3, "soldier": 1})
         start_game(room, host.id, rng=random.Random(19))
         citizens = [p for p in room.players if p.role == "citizen"]
+        soldier = next(p for p in room.players if p.role == "soldier")
         self.assertEqual(len(citizens), 3)
-        c1_state = build_client_state(room, citizens[0].id)
-        self.assertEqual([t["id"] for t in c1_state["sameRoleTeammates"]], [citizens[0].id])
-        for p_view in c1_state["players"]:
-            if p_view["id"] == citizens[0].id:
-                self.assertEqual(p_view["role"], "citizen")
-            else:
-                self.assertIsNone(p_view["role"])
+        for target_p, role_name in ((citizens[0], "citizen"), (soldier, "soldier")):
+            view_state = build_client_state(room, target_p.id)
+            self.assertEqual([t["id"] for t in view_state["sameRoleTeammates"]], [target_p.id])
+            for p_view in view_state["players"]:
+                if p_view["id"] == target_p.id:
+                    self.assertEqual(p_view["role"], role_name)
+                else:
+                    self.assertIsNone(p_view["role"])
+
+        # Multiple Police and Doctors MUST see each other
+        mgr2 = RoomManager()
+        room2, h2 = mgr2.create_room("방장")
+        for n in ("유저2", "유저3", "유저4", "유저5", "유저6", "유저7"):
+            mgr2.join_room(room2.code, n)
+        update_role_config(
+            room2,
+            h2.id,
+            {"mafia": 1, "thief": 1, "police": 2, "doctor": 2, "detective": 1, "soldier": 0, "citizen": 0},
+        )
+        start_game(room2, h2.id, rng=random.Random(29))
+        polices = [p for p in room2.players if p.role == "police"]
+        self.assertEqual(len(polices), 2)
+        p1_st = build_client_state(room2, polices[0].id)
+        self.assertEqual({t["id"] for t in p1_st["sameRoleTeammates"]}, {polices[0].id, polices[1].id})
+
+        # Solo thief & detective only see themselves
+        for role_name in ("thief", "detective"):
+            solo = next(p for p in room2.players if p.role == role_name)
+            st = build_client_state(room2, solo.id)
+            self.assertEqual([t["id"] for t in st["sameRoleTeammates"]], [solo.id])
+            for p_view in st["players"]:
+                if p_view["id"] == solo.id:
+                    self.assertEqual(p_view["role"], role_name)
+                else:
+                    self.assertIsNone(p_view["role"])
 
     def test_steps_4_to_12_full_lifecycle(self):
         _, room, players = self._create_six_player_room()
@@ -192,7 +243,7 @@ class MafiaGameEngineTests(unittest.TestCase):
         # Step 8: Citizen didn't need to press ready -> advances to 2일차 낮!
         self.assertEqual(room.phase, "DAY_DISCUSSION")
         self.assertEqual(room.day, 2)
-        self.assertEqual(room.last_night_summary["message"], "이번 밤에는 아무도 죽지 않았습니다.")
+        self.assertEqual(room.last_night_summary["message"], "마피아의 공격이 있었지만 의사가 살려냈습니다.")
         self.assertTrue(citizen.alive)
 
         # Step 9: 2일차 낮 -> all alive click '투표 시작' -> DAY_VOTE
@@ -472,6 +523,12 @@ class MafiaGameEngineTests(unittest.TestCase):
         self.assertEqual(room.phase, "NIGHT")
         self.assertTrue(build_client_state(room, detective.id)["nightState"]["inProgress"])
 
+        # Before surviving Mafia attack, Soldier role must stay hidden from all other players
+        for viewer_p in (mafia, doctor, police, detective, citizen):
+            sol_view = next(p for p in build_client_state(room, viewer_p.id)["players"] if p["id"] == soldier.id)
+            self.assertIsNone(sol_view["role"])
+            self.assertFalse(sol_view["soldierRevealed"])
+
         # Mafia attacks Soldier; Doctor heals Citizen (so Doctor does NOT save Soldier); Police checks Citizen
         select_night_target(room, mafia.id, soldier.id)
         toggle_night_ready(room, mafia.id)
@@ -481,19 +538,26 @@ class MafiaGameEngineTests(unittest.TestCase):
         investigate_police(room, police.id)
         toggle_night_ready(room, police.id)
 
-        # Night 1 resolves -> Day 2: Soldier survives (1st time), Detective learns Mafia targeted Soldier!
+        # Night 1 resolves -> Day 2: Soldier survives (1st time) shown publicly to everyone!
         self.assertEqual(room.phase, "DAY_DISCUSSION")
         self.assertEqual(room.day, 2)
         self.assertTrue(soldier.alive)
         self.assertTrue(soldier.soldier_shield_used)
-        self.assertEqual(room.last_night_summary["message"], "이번 밤에는 아무도 죽지 않았습니다.")
+        self.assertEqual(room.last_night_summary["message"], "마피아의 공격이 있었지만 군인이 버텨냈습니다.")
+
+        # After surviving Mafia attack, ALL players see Soldier's role & roleLabel on player cards!
+        for viewer_p in room.players:
+            sol_view = next(p for p in build_client_state(room, viewer_p.id)["players"] if p["id"] == soldier.id)
+            self.assertEqual(sol_view["role"], "soldier")
+            self.assertEqual(sol_view["roleLabel"], "군인")
+            self.assertTrue(sol_view["soldierRevealed"])
 
         soldier_notice = build_client_state(room, soldier.id)["privateMorningNotice"]
         detective_notice = build_client_state(room, detective.id)["privateMorningNotice"]
-        self.assertEqual(soldier_notice["message"], "마피아의 공격이 있었지만 살아남았습니다.")
+        self.assertIsNone(soldier_notice)
         self.assertIn(mafia.nickname, detective_notice["message"])
         self.assertIn(soldier.nickname, detective_notice["message"])
-        # Privacy: mafia/doctor/police/citizen must not see Soldier's or Detective's private notice
+        # Privacy: mafia/doctor/police/citizen must not see Detective's private notice
         self.assertIsNone(build_client_state(room, mafia.id)["privateMorningNotice"])
         self.assertIsNone(build_client_state(room, doctor.id)["privateMorningNotice"])
         self.assertIsNone(build_client_state(room, police.id)["privateMorningNotice"])
@@ -607,6 +671,251 @@ class MafiaGameEngineTests(unittest.TestCase):
         self.assertEqual(room.phase, "VOTE_RESULT")
         self.assertTrue(soldier.alive)
         self.assertIn("탈락하지 않았습니다", room.last_vote_summary["message"])
+
+    def test_thief_steal_active_fail_detective_and_mafia_conversion(self):
+        mgr = RoomManager()
+        room, p1 = mgr.create_room("주인")
+        for name in ("철수", "영희", "민수", "지연", "동현", "수빈", "민지"):
+            mgr.join_room(room.code, name)
+
+        # Invalid team balance if mafia >= citizen_team (4 >= 3), even excluding thief
+        update_role_config(
+            room,
+            p1.id,
+            {"mafia": 4, "thief": 1, "doctor": 1, "police": 1, "detective": 0, "soldier": 0, "citizen": 1},
+        )
+        with self.assertRaises(GameError):
+            start_game(room, p1.id)
+
+        # Valid 8-player setup: 1 Mafia, 1 Thief, 1 Doctor, 1 Police, 1 Detective, 1 Soldier, 2 Citizens
+        update_role_config(
+            room,
+            p1.id,
+            {"mafia": 1, "thief": 1, "doctor": 1, "police": 1, "detective": 1, "soldier": 1, "citizen": 2},
+        )
+        start_game(room, p1.id, rng=random.Random(7))
+        for p in room.players:
+            toggle_role_reveal_ready(room, p.id)
+
+        mafia = next(p for p in room.players if p.role == "mafia")
+        thief = next(p for p in room.players if p.role == "thief")
+        doctor = next(p for p in room.players if p.role == "doctor")
+        police = next(p for p in room.players if p.role == "police")
+        detective = next(p for p in room.players if p.role == "detective")
+        citizens = [p for p in room.players if p.role == "citizen"]
+
+        # Non-thief cannot select_thief_target
+        with self.assertRaises(GameError):
+            select_thief_target(room, mafia.id, police.id)
+
+        # Day 1: Thief steals Police secretly
+        select_thief_target(room, thief.id, police.id)
+        self.assertEqual(build_client_state(room, thief.id)["me"]["dayThiefTargetId"], police.id)
+        self.assertIsNone(build_client_state(room, police.id)["me"]["dayThiefTargetId"])
+
+        for p in room.players:
+            toggle_day_ready(room, p.id)
+        self.assertEqual(room.phase, "NIGHT")
+
+        # Police is stolen -> gets message and cannot act/ready; Thief acts as Police
+        pol_st = build_client_state(room, police.id)
+        self.assertTrue(pol_st["nightState"]["stolen"])
+        self.assertEqual(pol_st["nightState"]["stolenMessage"], "도둑이 당신의 능력을 훔쳐갔습니다ㅋ")
+        with self.assertRaises(GameError):
+            select_night_target(room, police.id, mafia.id)
+        with self.assertRaises(GameError):
+            toggle_night_ready(room, police.id)
+
+        thief_st = build_client_state(room, thief.id)
+        self.assertEqual(thief_st["nightState"]["role"], "police")
+        self.assertTrue(thief_st["nightState"]["isThiefAction"])
+        select_night_target(room, thief.id, mafia.id)
+        investigate_police(room, thief.id)
+        self.assertEqual(
+            build_client_state(room, thief.id)["nightState"]["result"]["status"],
+            "success",
+        )
+        toggle_night_ready(room, thief.id)
+
+        # Detective investigates stolen Police -> treated as no ability (shows Detective self)
+        select_night_target(room, detective.id, police.id)
+        toggle_night_ready(room, detective.id)
+        select_night_target(room, doctor.id, doctor.id)
+        toggle_night_ready(room, doctor.id)
+        select_night_target(room, mafia.id, citizens[0].id)
+        toggle_night_ready(room, mafia.id)
+
+        self.assertEqual(room.phase, "DAY_DISCUSSION")
+        self.assertEqual(room.day, 2)
+        self.assertFalse(citizens[0].alive)
+        # Detective saw stolen Police as no-ability -> Detective self name in message
+        det_notice = build_client_state(room, detective.id)["privateMorningNotice"]["message"]
+        self.assertIn(f"{detective.nickname}님(나)", det_notice)
+        # Real Police notepad remains empty (Thief's investigation was not leaked to Police)
+        self.assertEqual(build_client_state(room, police.id)["abilityLogs"], [])
+        self.assertEqual(len(build_client_state(room, thief.id)["abilityLogs"]), 1)
+
+        # Day 2: Thief steals alive Citizen -> stealFailed on Night 2
+        select_thief_target(room, thief.id, citizens[1].id)
+        for p in room.players:
+            if p.alive:
+                toggle_day_ready(room, p.id)
+        for p in room.players:
+            if p.alive:
+                submit_vote(room, p.id, SKIP_VOTE_ID)
+        for p in room.players:
+            if p.alive:
+                confirm_vote_result(room, p.id)
+
+        self.assertEqual(room.phase, "NIGHT")
+        thief_n2 = build_client_state(room, thief.id)["nightState"]
+        self.assertTrue(thief_n2["stealFailed"])
+        self.assertEqual(thief_n2["stealFailedMessage"], "도둑질 실패")
+        # Citizen receives NO stolen message on failed steal
+        cit_n2 = build_client_state(room, citizens[1].id)["nightState"]
+        self.assertFalse(cit_n2.get("stolen", False))
+
+        # Night 2 completes without needing Thief or Citizen ready
+        select_night_target(room, police.id, thief.id)
+        investigate_police(room, police.id)
+        self.assertFalse(build_client_state(room, police.id)["nightState"]["result"]["isMafia"])
+        toggle_night_ready(room, police.id)
+        select_night_target(room, detective.id, thief.id)
+        toggle_night_ready(room, detective.id)
+        select_night_target(room, doctor.id, citizens[1].id)
+        toggle_night_ready(room, doctor.id)
+        select_night_target(room, mafia.id, citizens[1].id)
+        toggle_night_ready(room, mafia.id)
+
+        self.assertEqual(room.phase, "DAY_DISCUSSION")
+        self.assertEqual(room.day, 3)
+        self.assertTrue(citizens[1].alive)
+        self.assertEqual(room.last_night_summary["message"], "마피아의 공격이 있었지만 의사가 살려냈습니다.")
+        # Detective saw failed Thief -> no ability -> Detective self
+        det_n2_msg = build_client_state(room, detective.id)["privateMorningNotice"]["message"]
+        self.assertIn(f"{detective.nickname}님(나)", det_n2_msg)
+
+        # Day 3: Thief targets Mafia -> joins Mafia team without blocking Mafia, acts WITH Mafia, keeps role "thief"!
+        select_thief_target(room, thief.id, mafia.id)
+        for p in room.players:
+            if p.alive:
+                toggle_day_ready(room, p.id)
+        for p in room.players:
+            if p.alive:
+                submit_vote(room, p.id, SKIP_VOTE_ID)
+        for p in room.players:
+            if p.alive:
+                confirm_vote_result(room, p.id)
+
+        self.assertEqual(room.phase, "NIGHT")
+        mafia_n3 = build_client_state(room, mafia.id)
+        thief_n3 = build_client_state(room, thief.id)
+        self.assertFalse(mafia_n3["nightState"].get("stolen", False))
+        self.assertEqual(mafia_n3["nightState"]["teamBanner"], "도둑과 마피아가 같은 팀이 되었습니다!")
+        self.assertEqual(thief_n3["nightState"]["teamBanner"], "도둑과 마피아가 같은 팀이 되었습니다!")
+        self.assertEqual(thief_n3["nightState"]["role"], "mafia")
+
+        # Thief can speak in Mafia night secret chat (and sees team notification message)
+        mafia_night_chats = build_client_state(room, mafia.id)["chats"]["night"]
+        self.assertTrue(any(m["text"] == "도둑과 마피아가 같은 팀이 되었습니다!" for m in mafia_night_chats))
+        scope, _ = add_chat_message(room, thief.id, "형님 같이 가시죠", "night", "thief-m-1", "01:10")
+        self.assertEqual(scope, "role:mafia")
+        self.assertTrue(any(m["text"] == "형님 같이 가시죠" for m in build_client_state(room, mafia.id)["chats"]["night"]))
+
+        # Thief and Mafia share target and BOTH ready up together; Detective investigates Thief -> sees Thief targeted citizens[1]!
+        select_night_target(room, thief.id, citizens[1].id)
+        self.assertEqual(build_client_state(room, mafia.id)["nightState"]["targetId"], citizens[1].id)
+        toggle_night_ready(room, thief.id)
+        toggle_night_ready(room, mafia.id)
+        select_night_target(room, detective.id, thief.id)
+        toggle_night_ready(room, detective.id)
+        select_night_target(room, doctor.id, police.id)
+        toggle_night_ready(room, doctor.id)
+        select_night_target(room, police.id, detective.id)
+        investigate_police(room, police.id)
+        toggle_night_ready(room, police.id)
+
+        # Night 3 resolves -> citizens[1] dies, Detective learns Thief acted on citizens[1], Thief STILL has role "thief"!
+        self.assertEqual(room.phase, "DAY_DISCUSSION")
+        self.assertFalse(citizens[1].alive)
+        self.assertEqual(thief.role, "thief")
+        self.assertTrue(thief.thief_joined_mafia)
+        det_n3_msg = build_client_state(room, detective.id)["privateMorningNotice"]["message"]
+        self.assertIn(thief.nickname, det_n3_msg)
+        self.assertIn(citizens[1].nickname, det_n3_msg)
+        teammate_ids = {t["id"] for t in build_client_state(room, thief.id)["sameRoleTeammates"]}
+        self.assertEqual(teammate_ids, {mafia.id, thief.id})
+        mafia_teammate_ids = {t["id"] for t in build_client_state(room, mafia.id)["sameRoleTeammates"]}
+        self.assertEqual(mafia_teammate_ids, {mafia.id, thief.id})
+
+        # On subsequent Day, joined Thief CANNOT steal anymore!
+        with self.assertRaises(GameError):
+            select_thief_target(room, thief.id, doctor.id)
+
+        # Advance to Night 4 -> joined Thief STILL acts with Mafia and stays in Mafia secret chat!
+        for p in room.players:
+            if p.alive:
+                toggle_day_ready(room, p.id)
+        for p in room.players:
+            if p.alive:
+                submit_vote(room, p.id, SKIP_VOTE_ID)
+        for p in room.players:
+            if p.alive:
+                confirm_vote_result(room, p.id)
+        self.assertEqual(room.phase, "NIGHT")
+        self.assertEqual(build_client_state(room, thief.id)["nightState"]["role"], "mafia")
+        scope4, _ = add_chat_message(room, thief.id, "다음 밤도 함께", "night", "thief-m-2", "01:15")
+        self.assertEqual(scope4, "role:mafia")
+
+    def test_thief_excluded_from_mafia_win_headcount_even_after_joining(self):
+        # 4-player game: 1 Mafia, 1 Thief, 1 Doctor, 1 Citizen
+        # Even after Thief joins Mafia, Thief keeps role "thief" and is excluded from Mafia win headcount!
+        mgr = RoomManager()
+        room, p1 = mgr.create_room("주인")
+        for name in ("영희", "민수", "지연"):
+            mgr.join_room(room.code, name)
+        update_role_config(room, p1.id, {"mafia": 1, "thief": 1, "doctor": 1, "citizen": 1})
+        start_game(room, p1.id, rng=random.Random(11))
+        for p in room.players:
+            toggle_role_reveal_ready(room, p.id)
+
+        mafia = next(p for p in room.players if p.role == "mafia")
+        thief = next(p for p in room.players if p.role == "thief")
+        doctor = next(p for p in room.players if p.role == "doctor")
+        citizen = next(p for p in room.players if p.role == "citizen")
+
+        # Day 1: Thief targets Mafia -> Night 1 Doctor saves Citizen -> 1 Mafia + 1 Joined Thief vs 2 Citizens
+        # Mafia does NOT auto-win because Thief is excluded (1 < 2)!
+        select_thief_target(room, thief.id, mafia.id)
+        for p in room.players:
+            toggle_day_ready(room, p.id)
+        select_night_target(room, thief.id, citizen.id)
+        toggle_night_ready(room, thief.id)
+        toggle_night_ready(room, mafia.id)
+        select_night_target(room, doctor.id, citizen.id)
+        toggle_night_ready(room, doctor.id)
+
+        self.assertEqual(room.phase, "DAY_DISCUSSION")
+        self.assertIsNone(room.winner)
+        self.assertEqual(thief.role, "thief")
+        self.assertTrue(thief.thief_joined_mafia)
+
+        # Day 2 vote skip -> Night 2: Doctor dies -> 1 Mafia vs 1 Citizen (1 >= 1) -> Mafia wins!
+        for p in room.players:
+            toggle_day_ready(room, p.id)
+        for p in room.players:
+            submit_vote(room, p.id, SKIP_VOTE_ID)
+        for p in room.players:
+            confirm_vote_result(room, p.id)
+
+        select_night_target(room, mafia.id, doctor.id)
+        toggle_night_ready(room, mafia.id)
+        toggle_night_ready(room, thief.id)
+        select_night_target(room, doctor.id, citizen.id)
+        toggle_night_ready(room, doctor.id)
+        self.assertEqual(room.phase, "GAME_OVER")
+        self.assertEqual(room.winner, "mafia")
+        self.assertEqual(thief.role, "thief")
 
 
 if __name__ == "__main__":

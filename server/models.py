@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal
 
-RoleType = Literal["mafia", "doctor", "police", "detective", "soldier", "citizen"]
+RoleType = Literal["mafia", "thief", "doctor", "police", "detective", "soldier", "citizen"]
 PhaseType = Literal[
     "LOBBY",
     "ROLE_REVEAL",
@@ -18,14 +18,22 @@ PhaseType = Literal[
     "GAME_OVER",
 ]
 
-ROLES: tuple[RoleType, ...] = ("mafia", "doctor", "police", "detective", "soldier", "citizen")
-ABILITY_ROLES: tuple[RoleType, ...] = ("mafia", "doctor", "police", "detective")
+ROLES: tuple[RoleType, ...] = ("mafia", "thief", "doctor", "police", "detective", "soldier", "citizen")
+ABILITY_ROLES: tuple[RoleType, ...] = ("mafia", "thief", "doctor", "police", "detective")
 SECRET_CHAT_ROLES: tuple[RoleType, ...] = ("mafia", "doctor", "police")
+MUTUAL_VISIBILITY_ROLES: tuple[RoleType, ...] = ("mafia", "doctor", "police")
 PASSIVE_ROLES: tuple[RoleType, ...] = ("citizen", "soldier")
+MAFIA_TEAM_ROLES: tuple[RoleType, ...] = ("mafia", "thief")
 CITIZEN_TEAM_ROLES: tuple[RoleType, ...] = ("doctor", "police", "detective", "soldier", "citizen")
+MAX_ROLE_COUNTS: dict[str, int] = {
+    "thief": 1,
+    "detective": 1,
+    "soldier": 1,
+}
 
 ROLE_LABELS: dict[str, str] = {
     "mafia": "마피아",
+    "thief": "도둑",
     "doctor": "의사",
     "police": "경찰",
     "detective": "탐정",
@@ -35,6 +43,7 @@ ROLE_LABELS: dict[str, str] = {
 
 ROLE_DESCRIPTIONS: dict[str, str] = {
     "mafia": "밤마다 마피아끼리 비밀 대화를 나누고 제거할 플레이어 1명을 선택합니다.",
+    "thief": "낮 동안 다른 플레이어 1명을 몰래 선택해 그날 밤 능력을 훔쳐 대신 사용합니다.",
     "doctor": "밤마다 의사끼리 비밀 대화를 나누고 마피아로부터 살릴 플레이어 1명을 선택합니다.",
     "police": "밤마다 경찰끼리 비밀 대화를 나누고 의심되는 플레이어 1명을 조사해 마피아 여부를 확인합니다.",
     "detective": "밤마다 플레이어 1명을 선택해 그날 밤 누구에게 능력을 사용했는지 조사합니다.",
@@ -46,7 +55,8 @@ MAX_NICKNAME_LENGTH = 16
 MAX_NOTE_LENGTH = 40
 MAX_CHAT_LENGTH = 300
 SKIP_VOTE_ID = "__SKIP__"
-FINAL_DEFENSE_SECONDS = 20.0
+FINAL_DEFENSE_SECONDS = 10.0
+ROLE_REVEAL_SECONDS = 5.0
 
 
 @dataclass
@@ -60,6 +70,7 @@ class Player:
     connected: bool = True
     ready: bool = False
     soldier_shield_used: bool = False
+    thief_joined_mafia: bool = False
 
 
 @dataclass
@@ -74,6 +85,14 @@ class NightActions:
     police_result: dict | None = None
     detective_target: str | None = None
     detective_selector_name: str | None = None
+    thief_actor_id: str | None = None
+    stolen_from_id: str | None = None
+    stolen_role: str | None = None
+    thief_steal_failed: bool = False
+    thief_became_mafia: bool = False
+    thief_action_target: str | None = None
+    thief_police_investigated: bool = False
+    thief_police_result: dict | None = None
 
 
 @dataclass
@@ -85,6 +104,7 @@ class Room:
     role_config: dict[str, int] = field(
         default_factory=lambda: {
             "mafia": 1,
+            "thief": 0,
             "doctor": 1,
             "police": 1,
             "detective": 0,
@@ -98,6 +118,10 @@ class Room:
     accused_player_id: str | None = None
     defense_duration_seconds: float = FINAL_DEFENSE_SECONDS
     defense_ends_at: float | None = None
+    role_reveal_duration_seconds: float = ROLE_REVEAL_SECONDS
+    role_reveal_ends_at: float | None = None
+    thief_steal_target_id: str | None = None
+    thief_steal_actor_id: str | None = None
     night_actions: NightActions = field(default_factory=NightActions)
     ability_logs: dict[str, list[dict]] = field(
         default_factory=lambda: {role: [] for role in ABILITY_ROLES}

@@ -95,19 +95,29 @@ class LiveWebSocketIntegrationTests(unittest.TestCase):
     def test_static_branding_and_sound_assets_served(self) -> None:
         html = requests.get(f"{self.base_http}/", timeout=2).text
         self.assertIn("마피아24", html)
-        self.assertIn("ver.1.1.4", html)
+        self.assertIn("ver.2.0.0", html)
         self.assertIn("패치노트", html)
         self.assertIn("능력 메모장", html)
         self.assertIn("스킵", html)
         self.assertIn("BGM ON", html)
         self.assertIn("최후의 반론", html)
+        self.assertIn("10초", html)
         self.assertIn("찬반 투표", html)
+        self.assertIn("sound-volume-slider", html)
+        self.assertIn("bgm-volume-slider", html)
+        self.assertIn("직업 설명서", html)
+        self.assertIn("room-patch-notes-btn", html)
+        self.assertIn("phase-transition-overlay", html)
+        self.assertIn("도둑 능력", html)
+        self.assertNotIn("나만 보임", html)
 
         for sound_name in (
             "defeat.mp3",
             "victory.mp3",
             "mafia_ready.mp3",
             "click.mp3",
+            "lobby_day_bgm.mp3",
+            "thief_bgm.mp3",
             "detective_bgm.mp3",
             "soldier_bgm.mp3",
             "mafia_bgm.mp3",
@@ -160,18 +170,17 @@ class LiveWebSocketIntegrationTests(unittest.TestCase):
             })
             await clients[0].wait_for_state(lambda s: s["roleValidation"]["valid"] is True)
 
-            # 3. Start game -> ROLE_REVEAL (notes now revealed!)
+            # 3. Start game -> ROLE_REVEAL (notes now revealed, auto-advances after role_reveal_duration_seconds!)
+            manager.rooms[code].role_reveal_duration_seconds = 0.25
             await clients[0].send({"action": "start_game"})
             for c in clients:
                 st = await c.wait_for_state(lambda s: s["phase"] == "ROLE_REVEAL")
                 c0_view = next(p for p in st["players"] if p["id"] == clients[0].player_id)
                 self.assertEqual(c0_view["note"], "방장 메모")
 
-            # Confirm role reveal
+            # Do NOT click confirm_role; timer auto-transitions all clients to DAY_DISCUSSION
             for c in clients:
-                await c.send({"action": "confirm_role"})
-            for c in clients:
-                await c.wait_for_state(lambda s: s["phase"] == "DAY_DISCUSSION" and s["day"] == 1)
+                await c.wait_for_state(lambda s: s["phase"] == "DAY_DISCUSSION" and s["day"] == 1, timeout=3.0)
 
             # 4. Day 1 -> all ready -> Night 1
             for c in clients:
@@ -216,7 +225,7 @@ class LiveWebSocketIntegrationTests(unittest.TestCase):
             # 8. Day 2 starts with Doctor save message
             for c in clients:
                 st = await c.wait_for_state(lambda s: s["phase"] == "DAY_DISCUSSION" and s["day"] == 2)
-                self.assertEqual(st["lastNightSummary"]["message"], "이번 밤에는 아무도 죽지 않았습니다.")
+                self.assertEqual(st["lastNightSummary"]["message"], "마피아의 공격이 있었지만 의사가 살려냈습니다.")
 
             # 9. Vote Mafia -> 20s Final Defense (shortened for test) -> Approval Vote -> Citizen win!
             manager.rooms[code].defense_duration_seconds = 0.25
