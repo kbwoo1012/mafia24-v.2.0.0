@@ -1,0 +1,709 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>마피아24 · 실시간 멀티플레이어</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/static/styles.css?v=2.0.0o" />
+</head>
+<body class="theme-lobby">
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <!-- Home / Entry Screen -->
+  <main id="home-screen" class="home-screen">
+    <section class="home-card">
+      <div class="home-spotlight" aria-hidden="true"></div>
+      <div class="home-decor" aria-hidden="true">
+        <div class="decor-card decor-card-back">
+          <span>M24</span>
+        </div>
+        <div class="decor-card decor-card-front">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="7" />
+            <circle cx="12" cy="12" r="2.2" />
+            <path d="M12 2v4M12 18v4M2 12h4M18 12h4" />
+          </svg>
+        </div>
+        <svg class="decor-mafia-silhouette" viewBox="0 0 120 120" fill="currentColor" aria-hidden="true">
+          <path d="M40 34 L46 18 L60 22 L74 18 L80 34 Z" />
+          <rect x="26" y="34" width="68" height="7" rx="3.5" />
+          <path d="M42 43 C42 54 48 62 60 62 C72 62 78 54 78 43 Z" opacity="0.88" />
+          <path d="M26 108 L34 69 L50 63 L60 76 L70 63 L86 69 L94 108 Z" />
+        </svg>
+      </div>
+      <div class="home-card-inner">
+        <div class="brand-badge">ONLINE SOCIAL DEDUCTION</div>
+        <div class="home-title-row">
+          <h1 class="home-title">마피아24</h1>
+          <span class="version-tag">ver.2.0.0</span>
+          <button id="patch-notes-btn" class="btn btn-secondary btn-sm patch-notes-btn" type="button">
+            패치노트
+          </button>
+        </div>
+        <p class="home-subtitle">
+          닉네임을 입력하고 방을 만들거나 숫자 4자리 초대 코드로 바로 입장하세요.
+        </p>
+
+        <div class="form-group">
+          <label for="nickname-input" class="form-label">닉네임</label>
+          <input
+            id="nickname-input"
+            type="text"
+            maxlength="16"
+            placeholder="게임에서 사용할 닉네임 (최대 16자)"
+            autocomplete="off"
+          />
+        </div>
+
+        <div class="home-actions-grid">
+          <div class="entry-box">
+            <h2>새 방 만들기</h2>
+            <p>방장이 되어 직업 인원수를 설정하고 친구들을 초대하세요.</p>
+            <button id="create-room-btn" class="btn btn-primary btn-full" type="button">
+              방 만들기
+            </button>
+          </div>
+
+          <div class="entry-box">
+            <h2>초대 코드로 입장</h2>
+            <p>공유받은 숫자 4자리 초대 코드를 입력하세요.</p>
+            <div class="join-row">
+              <input
+                id="code-input"
+                type="text"
+                inputmode="numeric"
+                maxlength="4"
+                placeholder="0000"
+                autocomplete="off"
+              />
+              <button id="join-room-btn" class="btn btn-secondary" type="button">
+                입장
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <p id="home-error" class="inline-error hidden"></p>
+      </div>
+    </section>
+  </main>
+
+  <!-- Game Room Screen -->
+  <div id="room-screen" class="room-shell hidden">
+    <header class="top-bar">
+      <div class="top-bar-left">
+        <div class="room-code-pill">
+          <span class="pill-label">초대 코드</span>
+          <strong id="header-room-code" class="code-digits">0000</strong>
+          <button id="copy-code-btn" class="btn-icon" type="button" title="초대 코드 복사">복사</button>
+          <button id="copy-link-btn" class="btn-icon" type="button" title="초대 링크 복사">링크</button>
+        </div>
+        <div id="header-phase-badge" class="phase-badge">대기실</div>
+      </div>
+
+      <div class="top-bar-right">
+        <div id="my-role-pill" class="my-role-pill hidden">
+          <span class="pill-label">내 직업</span>
+          <span id="my-role-pill-icon" class="my-role-pill-icon"></span>
+          <strong id="my-role-pill-text">미정</strong>
+          <button id="toggle-role-privacy-btn" class="btn-icon" type="button" title="내 직업 가리기/보기">가리기</button>
+        </div>
+        <button id="room-patch-notes-btn" class="btn btn-ghost btn-sm" type="button">패치노트</button>
+        <button id="role-guide-btn" class="btn btn-ghost btn-sm" type="button">직업 설명서</button>
+        <div class="audio-control-group voice-control-group">
+          <button id="toggle-mic-btn" class="btn btn-ghost btn-sm mic-btn" type="button">마이크 OFF</button>
+          <span id="voice-status-pill" class="voice-status-pill">전체 음성</span>
+        </div>
+        <div class="audio-control-group">
+          <button id="toggle-sound-btn" class="btn btn-ghost btn-sm" type="button">효과음 ON</button>
+          <input
+            id="sound-volume-slider"
+            class="volume-slider"
+            type="range"
+            min="0"
+            max="100"
+            step="1"
+            aria-label="효과음 볼륨"
+            title="효과음 볼륨"
+          />
+        </div>
+        <div class="audio-control-group">
+          <button id="toggle-bgm-btn" class="btn btn-ghost btn-sm" type="button">BGM ON</button>
+          <input
+            id="bgm-volume-slider"
+            class="volume-slider"
+            type="range"
+            min="0"
+            max="100"
+            step="1"
+            aria-label="BGM 볼륨"
+            title="BGM 볼륨"
+          />
+        </div>
+        <button id="leave-room-btn" class="btn btn-ghost btn-sm" type="button">방 나가기</button>
+      </div>
+    </header>
+
+    <div class="workspace-grid">
+      <!-- Primary Stage -->
+      <section class="stage-column">
+        <!-- LOBBY -->
+        <div id="panel-lobby" class="stage-card hidden">
+          <div class="stage-header">
+            <div>
+              <h2>대기실 설정</h2>
+              <p class="muted">모든 플레이어가 모이면 방장이 직업 인원을 설정하고 게임을 시작합니다.</p>
+            </div>
+            <button id="recommend-roles-btn" class="btn btn-secondary btn-sm hidden" type="button">
+              인원 맞춤 자동 배정
+            </button>
+          </div>
+
+          <div class="lobby-grid">
+            <div class="sub-card">
+              <div class="sub-card-head">
+                <h3>직업 종류 및 인원수</h3>
+                <span id="role-sum-badge" class="count-pill">0 / 0명</span>
+              </div>
+              <div id="role-config-list" class="role-config-list"></div>
+              <p id="role-validation-msg" class="validation-msg"></p>
+            </div>
+
+            <div class="sub-card">
+              <div class="sub-card-head">
+                <h3>내 특이 사항</h3>
+              </div>
+              <p class="muted small-text">
+                작성하지 않아도 게임을 진행할 수 있습니다. 게임 시작 전까지는 본인만 볼 수 있고, 게임이 시작되면 모든 플레이어에게 내 닉네임 아래 작게 표시됩니다.
+              </p>
+              <div class="note-editor-row">
+                <input
+                  id="lobby-note-input"
+                  type="text"
+                  maxlength="40"
+                  placeholder="예: 말이 많은 편, 첫날엔 조용함 등 (선택)"
+                  autocomplete="off"
+                />
+                <button id="save-note-btn" class="btn btn-secondary btn-sm" type="button">저장</button>
+              </div>
+              <div class="note-preview">
+                <span class="preview-label">내 카드 미리보기:</span>
+                <div class="preview-chip">
+                  <strong id="note-preview-nick">닉네임</strong>
+                  <span id="note-preview-text" class="player-note-sub"></span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div id="lobby-minigame-champions" class="minigame-champions-card hidden"></div>
+
+          <div class="stage-footer">
+            <button id="start-game-btn" class="btn btn-primary btn-lg hidden" type="button">
+              게임 시작
+            </button>
+            <p id="waiting-host-msg" class="muted hidden">
+              방장이 게임 시작 버튼을 누를 때까지 잠시 기다려 주세요.
+            </p>
+          </div>
+        </div>
+
+        <!-- ROLE REVEAL -->
+        <div id="panel-role-reveal" class="stage-card hidden">
+          <div class="role-reveal-wrapper">
+            <p class="phase-kicker">직업 배정 완료</p>
+            <div id="reveal-card-scene" class="reveal-role-scene">
+              <div id="reveal-card-flipper" class="reveal-role-flipper">
+                <div class="reveal-card-back" aria-hidden="true">
+                  <div class="reveal-back-emblem">MAFIA 24</div>
+                  <div class="reveal-back-sub">IDENTITY CARD</div>
+                </div>
+                <div id="reveal-role-badge" class="reveal-role-card reveal-card-front">
+                  <div id="reveal-role-icon" class="reveal-role-icon"></div>
+                  <span class="reveal-label">당신의 직업은</span>
+                  <h2 id="reveal-role-name" class="reveal-role-name">시민</h2>
+                  <p id="reveal-role-desc" class="reveal-role-desc"></p>
+                </div>
+              </div>
+            </div>
+
+            <div class="teammates-box">
+              <h3>같은 직업 플레이어</h3>
+              <div id="reveal-teammates-list" class="teammates-list"></div>
+            </div>
+
+            <div class="ready-area">
+              <p id="reveal-ready-progress" class="muted">5초 후 1일차 낮이 시작됩니다.</p>
+              <div class="defense-timer-track">
+                <div id="role-reveal-progress-fill" class="defense-timer-fill"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- DAY DISCUSSION -->
+        <div id="panel-day-discussion" class="stage-card hidden">
+          <div class="stage-header">
+            <div>
+              <h2 id="day-title">1일차 낮</h2>
+              <p id="day-subtitle" class="muted"></p>
+            </div>
+          </div>
+
+          <div id="morning-summary-banner" class="summary-banner hidden"></div>
+          <div id="private-morning-banner" class="summary-banner hidden"></div>
+
+          <div id="day-thief-card" class="sub-card thief-steal-card hidden">
+            <div class="sub-card-head">
+              <h3>도둑 능력 · 몰래 능력 훔치기</h3>
+              <span id="day-thief-status" class="count-pill">선택 대기</span>
+            </div>
+            <p class="muted small-text">
+              오늘 밤 능력을 훔칠 플레이어 1명을 몰래 선택하세요. (다른 플레이어에게는 보이지 않습니다)
+            </p>
+            <div id="day-thief-targets-grid" class="selectable-grid"></div>
+          </div>
+
+          <div class="sub-card">
+            <div class="sub-card-head">
+              <h3>플레이어 현황</h3>
+              <span id="day-ready-count" class="count-pill"></span>
+            </div>
+            <div id="day-players-grid" class="players-stage-grid"></div>
+          </div>
+
+          <div class="stage-footer">
+            <button id="day-action-btn" class="btn btn-primary btn-lg" type="button">준비 완료</button>
+            <p id="day-dead-notice" class="muted hidden">
+              탈락한 플레이어는 관전 중입니다. 생존자들이 진행할 때까지 기다려 주세요.
+            </p>
+          </div>
+        </div>
+
+        <!-- DAY VOTE -->
+        <div id="panel-day-vote" class="stage-card hidden">
+          <div class="stage-header">
+            <div>
+              <h2 id="vote-title">2일차 낮 투표</h2>
+              <p class="muted">
+                의심되는 플레이어 1명을 선택하고 '투표 완료' 버튼을 누르세요. (자기 자신도 선택할 수 있으며, 누가 누구에게 투표했는지는 공개되지 않습니다.)
+              </p>
+            </div>
+            <span id="vote-progress-pill" class="count-pill"></span>
+          </div>
+
+          <div id="vote-candidates-grid" class="selectable-grid"></div>
+
+          <div class="stage-footer">
+            <div class="vote-btn-row">
+              <button id="submit-vote-btn" class="btn btn-primary btn-lg" type="button" disabled>
+                투표 완료
+              </button>
+              <button id="skip-vote-btn" class="btn btn-secondary btn-lg" type="button">
+                스킵
+              </button>
+            </div>
+            <p id="vote-status-msg" class="muted"></p>
+          </div>
+        </div>
+
+        <!-- FINAL DEFENSE (10s) -->
+        <div id="panel-final-defense" class="stage-card hidden">
+          <div class="stage-header">
+            <div>
+              <h2 id="defense-title">최후의 반론</h2>
+              <p class="muted">최다 득표자가 10초 동안 자신을 변호합니다. 10초가 지나면 찬반 투표가 시작됩니다.</p>
+            </div>
+            <span id="defense-timer-pill" class="count-pill defense-timer-pill">10초</span>
+          </div>
+
+          <div id="defense-summary-banner" class="summary-banner danger"></div>
+
+          <div class="defense-hero-card">
+            <span class="phase-kicker">최후의 반론 진행 중</span>
+            <h3 id="defense-accused-name" class="defense-accused-name"></h3>
+            <p id="defense-accused-note" class="player-note-sub"></p>
+            <p id="defense-instruction" class="defense-instruction"></p>
+            <div class="defense-timer-track">
+              <div id="defense-progress-fill" class="defense-timer-fill"></div>
+            </div>
+          </div>
+
+          <div id="defense-tally-list" class="tally-list"></div>
+        </div>
+
+        <!-- APPROVAL VOTE -->
+        <div id="panel-approval-vote" class="stage-card hidden">
+          <div class="stage-header">
+            <div>
+              <h2 id="approval-title">찬반 투표</h2>
+              <p class="muted">찬성 표가 반대 표보다 많으면 해당 플레이어는 탈락합니다.</p>
+            </div>
+            <span id="approval-progress-pill" class="count-pill"></span>
+          </div>
+
+          <div class="defense-hero-card">
+            <span class="phase-kicker">탈락 여부 결정</span>
+            <h3 id="approval-accused-name" class="defense-accused-name"></h3>
+            <p id="approval-accused-note" class="player-note-sub"></p>
+          </div>
+
+          <div class="stage-footer">
+            <div id="approval-btn-row" class="approval-btn-row">
+              <button id="approve-vote-btn" class="btn btn-approve btn-lg" type="button">
+                찬성 (탈락)
+              </button>
+              <button id="oppose-vote-btn" class="btn btn-oppose btn-lg" type="button">
+                반대 (생존)
+              </button>
+            </div>
+            <p id="approval-status-msg" class="muted"></p>
+          </div>
+        </div>
+
+        <!-- VOTE RESULT -->
+        <div id="panel-vote-result" class="stage-card hidden">
+          <div class="stage-header">
+            <div>
+              <h2 id="vote-result-title">투표 결과</h2>
+              <p class="muted">모든 플레이어의 득표 수입니다. 투표자 정보는 비공개입니다.</p>
+            </div>
+          </div>
+
+          <div id="vote-result-banner" class="summary-banner"></div>
+          <div id="vote-tally-list" class="tally-list"></div>
+
+          <div class="stage-footer">
+            <div class="ready-area">
+              <p id="vote-result-ready-progress" class="muted">10초 후 다음 밤으로 이동합니다.</p>
+              <div class="defense-timer-track">
+                <div id="vote-result-progress-fill" class="defense-timer-fill"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- NIGHT -->
+        <div id="panel-night" class="stage-card hidden">
+          <div class="stage-header">
+            <div>
+              <h2 id="night-title">1일차 밤</h2>
+              <p id="night-subtitle" class="muted"></p>
+            </div>
+            <span id="night-role-pill" class="count-pill"></span>
+          </div>
+
+          <div id="night-notice-banner" class="summary-banner info hidden"></div>
+          <div id="night-thief-team-banner" class="summary-banner hidden"></div>
+
+          <!-- Stolen / Thief Failed / Passive Thief Box -->
+          <div id="night-stolen-card" class="night-citizen-box stolen-box hidden">
+            <h3 id="night-stolen-headline"></h3>
+            <p id="night-stolen-desc" class="muted"></p>
+          </div>
+
+          <!-- Active Non-Citizen Target Selection / Police Result -->
+          <div id="night-action-area" class="hidden">
+            <div id="night-shared-selection-info" class="shared-selection-bar hidden"></div>
+            <div id="night-targets-grid" class="selectable-grid"></div>
+
+            <!-- Police Result Screen -->
+            <div id="police-result-card" class="police-result-card hidden">
+              <div id="police-result-badge" class="police-result-badge">조사 결과</div>
+              <h3 id="police-result-headline"></h3>
+              <p id="police-result-message"></p>
+            </div>
+
+            <!-- Detective Waiting Screen -->
+            <div id="detective-waiting-card" class="detective-waiting-card hidden">
+              <div class="detective-waiting-badge">조사 진행 중</div>
+              <h3>조사 진행 중</h3>
+              <p id="detective-waiting-message"></p>
+            </div>
+
+            <div id="police-history-box" class="police-history-box hidden">
+              <h4>지난 조사 기록</h4>
+              <ul id="police-history-list"></ul>
+            </div>
+
+            <div class="stage-footer">
+              <p id="night-teammates-ready-msg" class="muted"></p>
+              <div class="night-btn-row">
+                <button id="police-investigate-btn" class="btn btn-warning btn-lg hidden" type="button" disabled>
+                  조사
+                </button>
+                <button id="night-ready-btn" class="btn btn-primary btn-lg hidden" type="button" disabled>
+                  준비 완료
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Citizen / Soldier Night Waiting View -->
+          <div id="night-citizen-area" class="night-citizen-box hidden">
+            <h3 id="night-passive-title">깊은 밤이 찾아왔습니다</h3>
+            <p id="night-passive-desc" class="muted">
+              시민과 군인을 제외한 모든 플레이어가 밤 행동을 마치고 준비 완료를 누르면 다음 날 아침이 밝습니다.
+              <br />
+              오른쪽 비밀 채팅에서 같은 직업 플레이어와 대화할 수 있습니다.
+            </p>
+          </div>
+
+          <!-- Dead Spectator Night View -->
+          <div id="night-dead-area" class="night-citizen-box hidden">
+            <h3>탈락 상태 (관전 중)</h3>
+            <p class="muted">밤이 지나고 아침이 밝을 때까지 기다리는 중입니다.</p>
+          </div>
+        </div>
+
+        <!-- GAME OVER -->
+        <div id="panel-game-over" class="stage-card hidden">
+          <div class="gameover-hero">
+            <span class="phase-kicker">GAME OVER</span>
+            <h2 id="gameover-win-title" class="gameover-title">시민의 승리</h2>
+            <p id="gameover-final-event" class="muted"></p>
+          </div>
+
+          <div id="gameover-private-notice" class="summary-banner hidden"></div>
+          <div id="gameover-last-tallies" class="tally-list hidden"></div>
+
+          <div class="sub-card">
+            <div class="sub-card-head">
+              <h3>전체 직업 공개</h3>
+            </div>
+            <div id="gameover-roles-grid" class="players-stage-grid"></div>
+          </div>
+
+          <div id="gameover-minigame-champions" class="minigame-champions-card hidden"></div>
+
+          <div class="stage-footer">
+            <button id="return-lobby-btn" class="btn btn-primary btn-lg hidden" type="button">
+              대기실로 돌아가기
+            </button>
+            <p id="gameover-wait-host" class="muted hidden">
+              방장이 '대기실로 돌아가기'를 누르면 직업 설정 화면으로 돌아갑니다.
+            </p>
+          </div>
+        </div>
+
+        <!-- DEAD SPECTATOR MINIGAME LAUNCHER -->
+        <div id="spectator-minigame-bar" class="stage-card spectator-minigame-launcher hidden">
+          <div class="mg-launcher-info">
+            <div class="mg-title-row">
+              <h3>탈락자 전용 미니게임</h3>
+              <span class="mini-badge dead">관전 대기 중 플레이</span>
+            </div>
+            <p class="muted small-text">아래 버튼을 누르면 큰 화면으로 미니게임을 플레이하고 다른 플레이어와 최고 기록을 겨룰 수 있습니다.</p>
+          </div>
+          <div class="mg-launcher-actions">
+            <button id="open-jump-minigame-btn" class="btn btn-primary btn-lg mg-launch-btn" type="button">
+              <span>마피아 점프</span>
+              <span id="mg-launcher-jump-top" class="mg-launcher-best-pill">기록 도전</span>
+            </button>
+            <button id="open-reaction-minigame-btn" class="btn btn-secondary btn-lg mg-launch-btn" type="button">
+              <span>반응속도 테스트</span>
+              <span id="mg-launcher-rt-top" class="mg-launcher-best-pill">기록 도전</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Right Sidebar: Roster + Chat + Notepad -->
+      <aside class="side-column">
+        <div class="side-card roster-card">
+          <div class="side-card-head">
+            <h3>참여 플레이어</h3>
+            <span id="roster-count" class="count-pill">0명</span>
+          </div>
+          <ul id="roster-list" class="roster-list"></ul>
+        </div>
+
+        <div class="side-card chat-card">
+          <div class="side-card-head">
+            <h3 id="chat-panel-title">전체 채팅</h3>
+            <span id="chat-scope-badge" class="chat-scope-badge">공개</span>
+          </div>
+          <div id="chat-messages" class="chat-messages"></div>
+          <form id="chat-form" class="chat-form">
+            <input
+              id="chat-input"
+              type="text"
+              maxlength="300"
+              placeholder="메시지를 입력하세요..."
+              autocomplete="off"
+            />
+            <button id="chat-send-btn" class="btn btn-primary btn-sm" type="submit">전송</button>
+          </form>
+        </div>
+
+        <div id="notepad-card" class="side-card notepad-card hidden">
+          <div class="side-card-head">
+            <h3>기록</h3>
+            <span id="notepad-role-badge" class="count-pill">기록</span>
+          </div>
+          <div id="notepad-body" class="notepad-body"></div>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Role Guide Modal -->
+  <div id="role-guide-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="role-guide-title">
+    <div class="modal-card modal-card-wide">
+      <div class="modal-header">
+        <h2 id="role-guide-title">직업 설명서</h2>
+        <button id="close-role-guide-btn" class="btn-icon modal-close-btn" type="button" aria-label="닫기">✕</button>
+      </div>
+      <div id="role-guide-list" class="role-guide-list"></div>
+    </div>
+  </div>
+
+  <!-- Patch Notes Modal -->
+  <div id="patch-notes-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="patch-notes-title">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2 id="patch-notes-title">패치노트</h2>
+        <button id="close-patch-notes-btn" class="btn-icon modal-close-btn" type="button" aria-label="닫기">✕</button>
+      </div>
+      <div id="patch-notes-list" class="patch-notes-list"></div>
+    </div>
+  </div>
+
+  <!-- Jump Minigame Large Modal -->
+  <div id="jump-minigame-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="jump-minigame-title">
+    <div class="modal-card modal-card-game">
+      <div class="modal-header">
+        <div class="mg-title-row">
+          <h2 id="jump-minigame-title">마피아 점프 미니게임</h2>
+          <span class="mini-badge dead">탈락자 전용</span>
+        </div>
+        <button id="close-jump-minigame-btn" class="btn-icon modal-close-btn" type="button" aria-label="닫기">✕</button>
+      </div>
+
+      <div class="mg-header">
+        <p class="muted small-text">마피아 캐릭터로 장애물을 피해 최고 점수에 도전하세요.</p>
+        <div class="mg-hud">
+          <span id="mg-speed-badge" class="count-pill mg-speed-pill">1.0x</span>
+          <div class="mg-score-group">
+            <span class="mg-score-label">내 최고</span>
+            <strong id="mg-my-best" class="mg-score-num muted">00000</strong>
+          </div>
+          <div class="mg-score-group">
+            <span class="mg-score-label">현재 점수</span>
+            <strong id="mg-cur-score" class="mg-score-num">00000</strong>
+          </div>
+          <button id="mg-restart-btn" class="btn btn-secondary btn-sm" type="button">
+            다시 시작
+          </button>
+        </div>
+      </div>
+
+      <div class="mg-controls-guide" aria-label="마피아 점프 조작법">
+        <span class="mg-guide-title">조작법</span>
+        <div class="mg-guide-items">
+          <span class="mg-guide-item"><kbd>Space</kbd> · <kbd>↑</kbd> · <kbd>W</kbd> · 화면 터치 <strong>점프 / 시작</strong></span>
+          <span class="mg-guide-item"><kbd>↓</kbd> · <kbd>S</kbd> · 숙이기 버튼 <strong>숙이기 (빠른 하강)</strong></span>
+        </div>
+      </div>
+
+      <div class="mg-canvas-wrap">
+        <canvas
+          id="mg-canvas"
+          class="mg-canvas"
+          tabindex="0"
+          aria-label="마피아 점프 미니게임 캔버스"
+        ></canvas>
+      </div>
+
+      <div class="mg-bottom-bar">
+        <span class="muted small-text">게임 중 낮/밤 전환 시에도 끊기지 않고 계속 진행됩니다. (ESC로 창 닫기)</span>
+        <div class="mg-touch-controls">
+          <button id="mg-duck-btn" class="btn btn-secondary btn-sm mg-touch-btn" type="button">
+            숙이기 (↓)
+          </button>
+          <button id="mg-jump-btn" class="btn btn-primary btn-sm mg-touch-btn" type="button">
+            점프 (Space)
+          </button>
+        </div>
+      </div>
+
+      <div class="mg-leaderboard-box">
+        <div class="sub-card-head">
+          <h4>다른 플레이어의 최고 기록</h4>
+          <span id="mg-top-record-pill" class="count-pill">기록 대기 중</span>
+        </div>
+        <ul id="mg-leaderboard-list" class="mg-leaderboard-list"></ul>
+      </div>
+    </div>
+  </div>
+
+  <!-- Reaction Speed Test Large Modal -->
+  <div id="reaction-minigame-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="reaction-minigame-title">
+    <div class="modal-card modal-card-game">
+      <div class="modal-header">
+        <div class="mg-title-row">
+          <h2 id="reaction-minigame-title">반응속도 테스트</h2>
+          <span class="mini-badge dead">탈락자 전용</span>
+        </div>
+        <button id="close-reaction-minigame-btn" class="btn-icon modal-close-btn" type="button" aria-label="닫기">✕</button>
+      </div>
+
+      <div class="mg-header">
+        <p class="muted small-text">화면이 초록색으로 바뀌는 순간 최대한 빠르게 반응하세요. (낮은 ms일수록 높은 순위)</p>
+        <div class="mg-hud">
+          <div class="mg-score-group">
+            <span class="mg-score-label">평균 (최근)</span>
+            <strong id="rt-avg-ms" class="mg-score-num muted">-</strong>
+          </div>
+          <div class="mg-score-group">
+            <span class="mg-score-label">내 최고</span>
+            <strong id="rt-my-best" class="mg-score-num">-</strong>
+          </div>
+          <button id="rt-reset-btn" class="btn btn-secondary btn-sm" type="button">
+            초기화
+          </button>
+        </div>
+      </div>
+
+      <div class="mg-controls-guide" aria-label="반응속도 테스트 조작법">
+        <span class="mg-guide-title">조작법</span>
+        <div class="mg-guide-items">
+          <span class="mg-guide-item"><kbd>Space</kbd> 또는 <strong>아래 테스트 화면 클릭/터치</strong>로 시작 및 반응</span>
+          <span class="mg-guide-item">빨간색 대기 화면 중 누르면 <strong>실패(너무 빠름)</strong></span>
+        </div>
+      </div>
+
+      <button
+        id="rt-stage"
+        class="rt-stage rt-idle"
+        type="button"
+        aria-live="polite"
+      >
+        <span id="rt-kicker" class="rt-kicker">READY</span>
+        <strong id="rt-headline" class="rt-headline">클릭 또는 Space로 시작</strong>
+        <span id="rt-subtext" class="rt-subtext">화면이 초록색으로 변하면 즉시 클릭하거나 Space를 누르세요.</span>
+      </button>
+
+      <div id="rt-history-chips" class="rt-history-chips"></div>
+
+      <div class="mg-leaderboard-box">
+        <div class="sub-card-head">
+          <h4>다른 플레이어의 최고 기록</h4>
+          <span id="rt-top-record-pill" class="count-pill">기록 대기 중</span>
+        </div>
+        <ul id="rt-leaderboard-list" class="mg-leaderboard-list"></ul>
+      </div>
+    </div>
+  </div>
+
+  <!-- Day/Night Transition Curtain -->
+  <div id="phase-transition-overlay" class="phase-transition-overlay hidden" aria-hidden="true">
+    <div id="phase-transition-text" class="phase-transition-text"></div>
+  </div>
+
+  <script src="/static/app.js?v=2.0.0o"></script>
+</body>
+</html>
